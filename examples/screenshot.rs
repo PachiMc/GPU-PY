@@ -110,4 +110,8 @@ fn main() {
     settle();
     shot(&win, &out.join("7_ventiladores_maximizado.png"), 1600, 900);
     println!("capturada ventiladores maximizado");
+    st.set_page(0);
+    settle();
+    shot(&win, &out.join("8_monitor_maximizado.png"), 1600, 900);
+    println!("capturada monitor maximizado");
 }

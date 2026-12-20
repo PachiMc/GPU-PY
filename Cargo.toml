@@ -1,8 +1,8 @@
 [package]
 name = "gpu"
-version = "3.2.0"
+version = "3.2.1"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.100.1"
 description = "Monitor, overclock, ventiladores y LED/RGB para GPUs NVIDIA (alternativa a PNY VelocityX)"
 license = "MIT"
 default-run = "gpu"
@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Interfaz
-slint = "1.18"
+slint = "1.19"
 # Backend NVML (carga nvml.dll / libnvidia-ml en tiempo de ejecución, no hay que enlazar nada).
 nvml-wrapper = "0.13"
 libloading = "0.9"
@@ -27,9 +27,9 @@ clap = { version = "4", features = ["derive"] }
 thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
-tray-icon = "0.26"
+tray-icon = "0.28"
 image = { version = "0.25", default-features = false, features = ["png"] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_UI_Shell",
@@ -41,7 +41,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-slint-build = "1.18"
+slint-build = "1.19"
 winresource = "0.1"
 
 [dev-dependencies]

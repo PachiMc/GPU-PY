@@ -83,10 +83,14 @@ fn demo_backend_applies_and_resets_a_profile() {
 }
 
 #[test]
-fn fan_is_clamped_to_safe_minimum() {
+fn fan_accepts_zero_and_clamps_to_valid_range() {
     let mut be = DemoBackend::new();
-    be.set_fan(5).unwrap();
-    assert_eq!(be.read_at(1.0).fan_pct, 30);
+    be.set_fan(0).unwrap();
+    assert_eq!(be.read_at(1.0).fan_pct, 0);
+    be.set_fan(-5).unwrap();
+    assert_eq!(be.read_at(1.0).fan_pct, 0);
+    be.set_fan(150).unwrap();
+    assert_eq!(be.read_at(1.0).fan_pct, 100);
     be.fan_auto().unwrap();
 }
 
@@ -152,8 +156,13 @@ fn curve_is_normalized_and_empty_curves_are_safe() {
     let pts = [(80, 40), (30, 20), (80, 90), (10, 5), (95, 150)];
     assert_eq!(
         normalize_curve(&pts),
-        vec![(20, 30), (30, 30), (80, 90), (95, 100)]
+        vec![(20, 5), (30, 20), (80, 90), (95, 100)]
     );
+    assert_eq!(
+        normalize_curve(&[(30, 0), (60, 50)]),
+        vec![(30, 0), (60, 50)]
+    );
+    assert_eq!(interpolate(&[(30, 0), (60, 50)], 30.0), 0);
     assert_eq!(normalize_curve(&[]), DEFAULT_CURVE.to_vec());
     assert_eq!(normalize_curve(&[(50, 50)]), DEFAULT_CURVE.to_vec());
     assert_eq!(interpolate(&[], 50.0), 100);

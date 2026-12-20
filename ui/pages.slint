@@ -6,6 +6,83 @@ import { Card, PageHeader, AppButton, Pill, Notice, LabeledSlider, SwitchRow, Ch
 // ---------------------------------------------------------------------------------------------
 // Monitor
 // ---------------------------------------------------------------------------------------------
+// Gráfica de historial: lienzo SVG 520×190 estirado al ancho disponible de la tarjeta. Las
+// etiquetas del eje usan las mismas proporciones que los trazos generados en `src/app.rs`.
+component HistoryChart inherits Rectangle {
+    height: 190px;
+    horizontal-stretch: 1;
+
+    // Mismo inset que los trazos (2.4 px) por el ajuste `fit: fill` de los Path.
+    private property <length> sw-line: 2.4px;
+    private property <float> k-left: 0.06538462;    // 34 / 520
+    private property <float> k-top: 0.04210526;     // 8 / 190
+    private property <float> k-plot-h: 0.90526316;  // 172 / 190
+    private property <length> plot-left: root.sw-line / 2 + (root.width - root.sw-line) * root.k-left;
+    private property <length> plot-top: root.sw-line / 2 + (root.height - root.sw-line) * root.k-top;
+    private property <length> plot-h: (root.height - root.sw-line) * root.k-plot-h;
+
+    for v in [0, 25, 50, 75, 100]: Text {
+        x: 0;
+        width: root.plot-left - 6px;
+        y: root.plot-top + root.plot-h * (1 - v / 100) - self.height / 2;
+        text: v;
+        font-size: 10px;
+        color: Theme.muted;
+        horizontal-alignment: right;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 520;
+        viewbox-height: 190;
+        fit: ImageFit.fill;
+        commands: State.hist-grid;
+        stroke: Theme.track;
+        stroke-width: 1px;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 520;
+        viewbox-height: 190;
+        fit: ImageFit.fill;
+        commands: State.hist-temp-fill;
+        stroke: transparent;
+        stroke-width: 2.4px;
+        fill: Theme.accent2.with-alpha(0.14);
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 520;
+        viewbox-height: 190;
+        fit: ImageFit.fill;
+        commands: State.hist-temp;
+        stroke: Theme.accent2;
+        stroke-width: 2.4px;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 520;
+        viewbox-height: 190;
+        fit: ImageFit.fill;
+        commands: State.hist-util;
+        stroke: Theme.accent;
+        stroke-width: 2.4px;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 520;
+        viewbox-height: 190;
+        fit: ImageFit.fill;
+        commands: State.hist-power;
+        stroke: Theme.warn;
+        stroke-width: 2.4px;
+    }
+}
+
 export component MonitorPage inherits ScrollView {
     VerticalLayout {
         padding: Theme.pad;
@@ -26,23 +103,8 @@ export component MonitorPage inherits ScrollView {
             Card {
                 title: "Historial";
                 subtitle: "Últimos 2 minutos";
-                Rectangle {
-                    height: 190px;
-                    for v in [0, 25, 50, 75, 100]: Text {
-                        x: 0;
-                        width: 26px;
-                        y: 8px + 172px * (1 - v / 100) - self.height / 2;
-                        text: v;
-                        font-size: 10px;
-                        color: Theme.muted;
-                        horizontal-alignment: right;
-                    }
-                    Path { width: parent.width; height: 190px; viewbox-width: 520; viewbox-height: 190; commands: State.hist-grid; stroke: Theme.track; stroke-width: 1px; }
-                    Path { width: parent.width; height: 190px; viewbox-width: 520; viewbox-height: 190; commands: State.hist-temp-fill; fill: Theme.accent2.with-alpha(0.14); }
-                    Path { width: parent.width; height: 190px; viewbox-width: 520; viewbox-height: 190; commands: State.hist-temp; stroke: Theme.accent2; stroke-width: 2.4px; }
-                    Path { width: parent.width; height: 190px; viewbox-width: 520; viewbox-height: 190; commands: State.hist-util; stroke: Theme.accent; stroke-width: 2.4px; }
-                    Path { width: parent.width; height: 190px; viewbox-width: 520; viewbox-height: 190; commands: State.hist-power; stroke: Theme.warn; stroke-width: 2.4px; }
-                }
+                horizontal-stretch: 1;
+                HistoryChart { }
                 HorizontalLayout {
                     spacing: 4px;
                     alignment: start;
@@ -281,7 +343,7 @@ export component FanPage inherits ScrollView {
         }
         Card {
             title: "Velocidad fija";
-            LabeledSlider { title: "Velocidad manual"; minimum: 30; maximum: 100; unit: " %"; accent: Theme.ok; value <=> State.fan-manual; }
+            LabeledSlider { title: "Velocidad manual"; minimum: 0; maximum: 100; unit: " %"; accent: Theme.ok; value <=> State.fan-manual; }
         }
         Card {
             title: "Curva personalizada";

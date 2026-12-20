@@ -11,7 +11,8 @@ use crate::error::{HwError, HwResult};
 /// Topes "blandos" de seguridad para los sliders (se intersectan con los del driver).
 pub const SOFT_CORE_OFFSET: (i32, i32) = (-300, 250);
 pub const SOFT_MEM_OFFSET: (i32, i32) = (-1000, 1000);
-pub const MIN_FAN_PCT: i32 = 30;
+/// Velocidad mínima aceptada por la app; 0 permite detener el ventilador en placas compatibles.
+pub const MIN_FAN_PCT: i32 = 0;
 
 pub const THROTTLE_REASONS: [(u64, &str); 5] = [
     (0x04, "Límite de potencia"),

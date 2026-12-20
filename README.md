@@ -23,7 +23,7 @@ Migración completa de [PachiMc/GPU-PY](https://github.com/PachiMc/GPU-PY) de Py
 
 ## Compilar
 
-Requisitos: Rust ≥ 1.92 (`rustup update stable`) y, en Windows, las *Build Tools* de Visual Studio (las mismas que pide `rustup`).
+Requisitos: Rust ≥ 1.100.1 (`rustup update stable`) y, en Windows, las *Build Tools* de Visual Studio (las mismas que pide `rustup`).
 
 ```powershell
 cargo run -- --demo          # interfaz con una GPU simulada (no necesita tarjeta NVIDIA)
@@ -37,7 +37,7 @@ PyInstaller. En debug no pide elevación, para poder usar `cargo run`.
 
 `.github/workflows/build.yml` compila y prueba en Windows y Linux, y adjunta el `.exe` (`gpu.exe`) a las releases con tag `v*`.
 
-> `Cargo.lock` está incluido (Slint **1.18.1** y el resto en su última versión a la fecha). Todas las
+> `Cargo.lock` está incluido (Slint **1.19.1** y el resto en su última versión a la fecha). Todas las
 > dependencias están en su última versión; para actualizar en el futuro: `cargo update`.
 > El perfil de desarrollo optimiza las dependencias (`opt-level = 3`), así que la **primera** compilación en
 > debug tarda más, pero la interfaz va fluida también con `cargo run`.
@@ -203,6 +203,9 @@ y después cambios pequeños (potencia/offset) comprobando la temperatura.
 - **Notificaciones** del globo de la bandeja: no hay (los avisos se muestran dentro de la ventana).
 - **Minimizar → bandeja** se detecta por sondeo cada 250 ms (Slint no emite un evento de minimizado).
 - Zonas de LED: casillas por zona (hasta 32).
+- Versión **3.2.1**: Rust 1.100.1 y dependencias al día (Slint 1.19.1, `tray-icon` 0.28,
+  `windows-sys` 0.101); la gráfica de historial del Monitor ahora se estira al ancho de la ventana y la
+  curva de ventiladores admite velocidades desde 0 %.
 - Versión **3.2.0**: la app pasa a llamarse **GPU** (`gpu.exe`, tarea «GPU», datos en `%APPDATA%\GPU`) y se
   añaden la gráfica de curva adaptable, el arranque con Windows más fiable y el guardado atómico de perfiles.
   El repositorio mantiene su nombre original.
