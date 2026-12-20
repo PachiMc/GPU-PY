@@ -24,7 +24,7 @@ impl TelemetryReader {
         let (stop, slow_flag) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (l, s, sf) = (latest.clone(), stop.clone(), slow_flag.clone());
         let handle = std::thread::Builder::new()
-            .name("gpupy-telemetria".into())
+            .name("gpu-telemetria".into())
             .spawn(move || {
                 let mut seq = 0u64;
                 while !s.load(Ordering::Relaxed) {

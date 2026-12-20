@@ -1,9 +1,10 @@
-//! Línea de comandos (equivale a `gpupy.py`). Sin argumentos abre la interfaz.
+//! Línea de comandos. Sin argumentos abre la interfaz.
 
 use crate::app::{App, show_fatal};
 use crate::backend::{DemoBackend, GpuBackend, NvmlBackend};
 use crate::core::{
-    LedState, ProfileStore, apply_led_state, apply_profile_to_backend, i2c_scan_text, led_mut, make_led, oc_info_text,
+    LedState, ProfileStore, apply_led_state, apply_profile_to_backend, i2c_scan_text, led_mut,
+    make_led, oc_info_text,
 };
 use crate::{applog, autostart, install, instance};
 use clap::{Parser, ValueEnum};
@@ -15,11 +16,11 @@ enum Toggle {
     Status,
 }
 
-/// GPU PY — monitor, overclock, ventiladores y LED para GPUs NVIDIA (RTX 3070 PNY XLR8 y similares).
+/// GPU — monitor, overclock, ventiladores y LED para GPUs NVIDIA (RTX 3070 PNY XLR8 y similares).
 ///
 /// Sin argumentos abre la interfaz (ejecuta como Administrador para aplicar cambios).
 #[derive(Parser)]
-#[command(name = "gpu-py", version)]
+#[command(name = "gpu", version)]
 struct Cli {
     /// usar una GPU simulada
     #[arg(long)]
@@ -67,9 +68,11 @@ fn fatal(msg: &str, gui: bool) -> ! {
 }
 
 /// Abre NVML. Al iniciar sesión el driver puede tardar en estar listo: con `--startup` se reintenta hasta
-/// ~35 s (aún no hay ventana, así que esperar no molesta) en vez de abortar al primer fallo.
+/// ~66 s (2 s los primeros intentos y luego cada 5 s; aún no hay ventana, así que esperar no molesta)
+/// en vez de abortar al primer fallo.
 fn open_nvml(retry: bool) -> Result<NvmlBackend, crate::error::HwError> {
-    let attempts = if retry { 8 } else { 1 };
+    const RETRY_ATTEMPTS: u32 = 16;
+    let attempts = if retry { RETRY_ATTEMPTS } else { 1 };
     for n in 1..=attempts {
         match NvmlBackend::new(0) {
             Ok(b) => {
@@ -81,7 +84,8 @@ fn open_nvml(retry: bool) -> Result<NvmlBackend, crate::error::HwError> {
                 if n == attempts {
                     return Err(e);
                 }
-                std::thread::sleep(std::time::Duration::from_secs(5));
+                let wait_s = if n <= 3 { 2 } else { 5 };
+                std::thread::sleep(std::time::Duration::from_secs(wait_s));
             }
         }
     }
@@ -95,27 +99,47 @@ pub fn run() -> i32 {
         "inicio v{} args={:?} exe={} admin={}",
         crate::core::VERSION,
         std::env::args().skip(1).collect::<Vec<_>>(),
-        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
         crate::backend::is_admin()
     ));
 
     if a.list {
         let names = ProfileStore::load().names();
-        println!("{}", if names.is_empty() { "(sin perfiles)".to_string() } else { names.join("\n") });
+        println!(
+            "{}",
+            if names.is_empty() {
+                "(sin perfiles)".to_string()
+            } else {
+                names.join("\n")
+            }
+        );
         return 0;
     }
 
     if let Some(t) = a.autostart {
         if matches!(t, Toggle::Status) {
-            println!("{}", autostart::status_report(&autostart::system_runner, autostart::is_supported()));
+            println!(
+                "{}",
+                autostart::status_report(&autostart::system_runner, autostart::is_supported())
+            );
             return 0;
         }
         let r = match t {
-            Toggle::On => autostart::enable(20, None).map(|_| "Inicio con Windows: ACTIVADO".to_string()),
-            Toggle::Off => autostart::disable().map(|_| "Inicio con Windows: DESACTIVADO".to_string()),
+            Toggle::On => {
+                autostart::enable(20, None).map(|_| "Inicio con Windows: ACTIVADO".to_string())
+            }
+            Toggle::Off => {
+                autostart::disable().map(|_| "Inicio con Windows: DESACTIVADO".to_string())
+            }
             Toggle::Status => Ok(format!(
                 "Inicio con Windows: {}",
-                if autostart::is_enabled() { "ACTIVADO" } else { "desactivado" }
+                if autostart::is_enabled() {
+                    "ACTIVADO"
+                } else {
+                    "desactivado"
+                }
             )),
         };
         match r {
@@ -136,7 +160,9 @@ pub fn run() -> i32 {
     if a.i2c_scan {
         let text = i2c_scan_text(a.demo).unwrap_or_else(|e| fatal(&e.0, false));
         println!("{text}");
-        let path = std::env::current_exe().map(|p| p.with_file_name("led_report.txt")).unwrap_or_default();
+        let path = std::env::current_exe()
+            .map(|p| p.with_file_name("led_report.txt"))
+            .unwrap_or_default();
         match std::fs::write(&path, format!("{text}\n")) {
             Ok(()) => println!("\n(Informe guardado en {})", path.display()),
             Err(_) => {}
@@ -144,10 +170,35 @@ pub fn run() -> i32 {
         return 0;
     }
 
+    // Comandos que usan el backend (sin interfaz): no necesitan la exclusividad de la GUI.
+    let cli = a.apply.is_some() || a.reset || a.oc_info;
+    let led_cmd = a.led_info || a.led.is_some();
+
+    // Una sola instancia con interfaz (la que arrancó con Windows puede estar solo en la bandeja).
+    // Se comprueba ANTES de tocar hardware (`make_led` escanea NVAPI/I2C): una segunda instancia no
+    // debe molestar a la que ya controla ventiladores y LED.
+    let _instance = if cli || a.demo || led_cmd {
+        None
+    } else {
+        match instance::acquire() {
+            Some(g) => Some(g),
+            None => {
+                applog::log("ya hay otra instancia en ejecución; esta se cierra");
+                if !a.startup {
+                    show_fatal(
+                        "GPU ya está en ejecución.\n\nBusca su icono en la bandeja del sistema (junto al reloj; \
+                         puede estar dentro de «^») y haz clic para abrir la ventana.",
+                    );
+                }
+                return 0;
+            }
+        }
+    };
+
     let (mut led, led_err) = make_led(a.demo);
 
     // ---- comandos de LED independientes del resto ----
-    if a.led_info || a.led.is_some() {
+    if led_cmd {
         let Some(led) = led.as_deref_mut() else {
             fatal(led_err.as_deref().unwrap_or("LED no disponible."), false)
         };
@@ -157,7 +208,11 @@ pub fn run() -> i32 {
         if let Some(arg) = &a.led {
             let key = arg.trim().to_lowercase();
             let st = LedState {
-                mode: if key == "off" || key == "default" { key } else { "static".into() },
+                mode: if key == "off" || key == "default" {
+                    key
+                } else {
+                    "static".into()
+                },
                 color: arg.clone(),
                 ..LedState::default()
             };
@@ -166,30 +221,11 @@ pub fn run() -> i32 {
                 Err(e) => fatal(&e.0, false),
             }
         }
-        if a.apply.is_none() && !a.reset {
+        if !cli {
             return 0;
         }
     }
 
-    let cli = a.apply.is_some() || a.reset || a.oc_info;
-    // Una sola instancia con interfaz (la que arrancó con Windows puede estar solo en la bandeja).
-    let _instance = if cli || a.demo {
-        None
-    } else {
-        match instance::acquire() {
-            Some(g) => Some(g),
-            None => {
-                applog::log("ya hay otra instancia en ejecución; esta se cierra");
-                if !a.startup {
-                    show_fatal(
-                        "GPU PY ya está en ejecución.\n\nBusca su icono en la bandeja del sistema (junto al reloj; \
-                         puede estar dentro de «^») y haz clic para abrir la ventana.",
-                    );
-                }
-                return 0;
-            }
-        }
-    };
     let mut be: Box<dyn GpuBackend> = if a.demo {
         Box::new(DemoBackend::new())
     } else {
@@ -215,7 +251,11 @@ pub fn run() -> i32 {
                 fatal(
                     &format!(
                         "No existe el perfil «{name}». Perfiles: {}",
-                        if all.is_empty() { "(ninguno)".to_string() } else { all.join(", ") }
+                        if all.is_empty() {
+                            "(ninguno)".to_string()
+                        } else {
+                            all.join(", ")
+                        }
                     ),
                     false,
                 )
@@ -225,13 +265,38 @@ pub fn run() -> i32 {
             }
             apply_profile_to_backend(be.as_mut(), prof, led_mut(&mut led))
         };
-        println!("{}", if errs.is_empty() { "OK".to_string() } else { errs.join("\n") });
+        println!(
+            "{}",
+            if errs.is_empty() {
+                "OK".to_string()
+            } else {
+                errs.join("\n")
+            }
+        );
         return i32::from(!errs.is_empty());
+    }
+
+    // Migra la tarea antigua «GPU PY» y repara solos una tarea que apunte a un ejecutable desaparecido.
+    if !a.demo && !cli && install::is_frozen() && autostart::is_supported() {
+        let target = install::autostart_exe();
+        match autostart::auto_migrate_or_repair(Some(&target)) {
+            Ok(Some(msg)) => applog::log(&msg),
+            Ok(None) => {}
+            Err(e) => applog::log(&format!(
+                "inicio con Windows: no se pudo migrar o reparar la tarea: {}",
+                e.0
+            )),
+        }
     }
 
     let app = App::new(be, led, led_err, a.startup);
     let result = app.run();
-    applog::log(&format!("cierre: {}", result.as_ref().map_or_else(|e| format!("error {e}"), |_| "normal".into())));
+    applog::log(&format!(
+        "cierre: {}",
+        result
+            .as_ref()
+            .map_or_else(|e| format!("error {e}"), |_| "normal".into())
+    ));
     if let Err(e) = result {
         eprintln!("ERROR: {e}");
         return 1;

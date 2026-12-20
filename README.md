@@ -1,4 +1,4 @@
-# GPU PY (Rust + Slint)
+# GPU (Rust + Slint)
 
 Monitor, overclock, ventiladores y LED/RGB para GPUs NVIDIA — alternativa a PNY VelocityX.
 Migración completa de [PachiMc/GPU-PY](https://github.com/PachiMc/GPU-PY) de Python/customtkinter a **Rust + Slint**.
@@ -28,14 +28,14 @@ Requisitos: Rust ≥ 1.92 (`rustup update stable`) y, en Windows, las *Build Too
 ```powershell
 cargo run -- --demo          # interfaz con una GPU simulada (no necesita tarjeta NVIDIA)
 cargo run                    # interfaz con tu GPU
-cargo build --release        # → target\release\gpu-py.exe  (pide Administrador al abrir)
+cargo build --release        # → target\release\gpu.exe  (pide Administrador al abrir)
 cargo test                   # pruebas
 ```
 
 El `.exe` de release lleva icono y manifiesto de UAC (`requireAdministrator`) igual que el `--uac-admin` de
 PyInstaller. En debug no pide elevación, para poder usar `cargo run`.
 
-`.github/workflows/build.yml` compila y prueba en Windows y Linux, y adjunta el `.exe` a las releases con tag `v*`.
+`.github/workflows/build.yml` compila y prueba en Windows y Linux, y adjunta el `.exe` (`gpu.exe`) a las releases con tag `v*`.
 
 > `Cargo.lock` está incluido (Slint **1.18.1** y el resto en su última versión a la fecha). Todas las
 > dependencias están en su última versión; para actualizar en el futuro: `cargo update`.
@@ -47,14 +47,18 @@ PyInstaller. En debug no pide elevación, para poder usar `cargo run`.
 Igual que antes. Sin argumentos abre la interfaz; con argumentos funciona como CLI:
 
 ```
-gpu-py --list                    gpu-py --apply "Gaming"          gpu-py --reset
-gpu-py --led "#ff0066"|off|default                                gpu-py --led-info
-gpu-py --oc-info                 gpu-py --i2c-scan                gpu-py --demo
-gpu-py --autostart on|off|status gpu-py --install
+gpu --list                    gpu --apply "Gaming"          gpu --reset
+gpu --led "#ff0066"|off|default                              gpu --led-info
+gpu --oc-info                 gpu --i2c-scan                 gpu --demo
+gpu --autostart on|off|status gpu --install
 ```
 
-Los datos siguen en `%APPDATA%\GPU PY` (`profiles.json`, `settings.json`): **tus perfiles de la versión Python
-se leen tal cual** (probado con JSON en el formato que escribe el código Python; no con un archivo real tuyo).
+Los datos se guardan en `%APPDATA%\GPU` (`profiles.json`, `settings.json`). Al arrancar por primera vez,
+si esa carpeta aún no tiene esos archivos, se copian automáticamente desde `%APPDATA%\GPU PY` (o
+`%APPDATA%\VelocityPy` en versiones aún más antiguas): **tus perfiles de la versión Python se leen tal cual**
+(probado con JSON en el formato que escribe el código Python; no con un archivo real tuyo). Las carpetas
+antiguas no se borran. Para portar datos de otra ubicación también se admite `GPU_DATA_DIR` (y la variable
+heredada `GPU_PY_DATA_DIR` como alternativa de solo lectura).
 
 ## Correspondencia con el código original
 
@@ -68,7 +72,7 @@ se leen tal cual** (probado con JSON en el formato que escribe el código Python
 | `autostart.py`, `install.py` | `src/autostart.rs`, `src/install.rs` | tarea programada por XML UTF‑16 |
 | `tray.py` | `src/tray.rs` | crate `tray-icon` |
 | `ui.py`, `widgets.py`, `theme.py`, `icons.py` | `ui/*.slint` + `src/app.rs` | diseño declarativo Slint |
-| `gpupy.py` | `src/cli.rs`, `src/main.rs` | `clap` |
+| `gpupy.py` (script original) | `src/cli.rs`, `src/main.rs` | `clap` |
 
 ## Arreglo del LED «colgado» (restaurar y luego aplicar)
 
@@ -85,33 +89,44 @@ El port ahora:
 
 Es una **hipótesis basada en el código**; no la he podido comprobar en tu tarjeta. Está probada con controladores
 simulados que «pierden» una escritura (`tests/led_fix.rs`, que además reproduce el fallo con
-`legacy_behavior = true`). Si en tu GPU sigue ocurriendo, ejecuta `gpu-py --led-info` y `gpu-py --i2c-scan` y
+`legacy_behavior = true`). Si en tu GPU sigue ocurriendo, ejecuta `gpu --led-info` y `gpu --i2c-scan` y
 revisa `led_report.txt`.
 
 ## Si no se abre al iniciar Windows
 
-1. **Mira la bandeja.** Por defecto «Iniciar minimizado» y «Bandeja» están activados: al iniciar sesión GPU PY arranca
+1. **Mira la bandeja.** Por defecto «Iniciar minimizado» y «Bandeja» están activados: al iniciar sesión GPU arranca
    *sin ventana*, solo con su icono junto al reloj (suele quedar dentro de «^»). Clic en el icono para abrirla.
-2. Ejecuta `gpu-py --autostart status`. Muestra el ejecutable al que apunta la tarea y avisa si **ya no existe**
-   (se movió, se borró la descarga o se recompiló en otra carpeta). Si lo abres con la ventana, GPU PY detecta esa
-   situación y ofrece repararla. Reactivar el interruptor «Iniciar GPU PY al iniciar sesión» también la rehace.
-3. Revisa `%APPDATA%\GPU PY\startup.log`: registra cada arranque (argumentos, NVML, bandeja, perfil de inicio)
+2. Ejecuta `gpu --autostart status`. Muestra el ejecutable al que apunta la tarea y avisa si **ya no existe**
+   (se movió, se borró la descarga o se recompiló en otra carpeta). Si lo abres con la ventana, GPU detecta esa
+   situación y ofrece repararla. Reactivar el interruptor «Iniciar GPU al iniciar sesión» también la rehace.
+3. Revisa `%APPDATA%\GPU\startup.log`: registra cada arranque (argumentos, NVML, bandeja, perfil de inicio)
    y **cualquier fallo o pánico**. Si sigue sin abrir, ese archivo y la salida de `--autostart status` dicen por qué.
 
 Correcciones de esta versión en el arranque con Windows:
 
+- La tarea programa el usuario por su **SID** (`S-1-5-21-…`) en lugar de `DOMINIO\Usuario`, que fallaba con
+  cuentas Microsoft, Azure AD o nombres con caracteres especiales; si no se puede obtener el SID, se usa el
+  nombre de usuario como antes.
+- Se activa el **reinicio automático si el proceso falla** (`RestartOnFailure`, 3 intentos cada minuto).
+- La tarea antigua «GPU PY» se **migra** a «GPU» (primero se crea la nueva y después se borra la vieja) y
+  `--autostart off` también limpia la antigua.
+- Al abrir la app (y al arrancar con `--startup` en el `.exe` de release) se **repara sola** una tarea que apunte a
+  un ejecutable que ya no existe o a otra copia distinta de la instalada en `%LOCALAPPDATA%\GPU\GPU.exe`.
+- La salida de `schtasks` se decodifica con la página de códigos OEM de Windows para que las rutas con
+  acentos o `ñ` no se confundan con un archivo inexistente.
 - La ventana se guardaba con una referencia débil; si no estaba visible (arranque oculto o enviada a la bandeja) se
   destruía y el primer temporizador abortaba el programa **sin mensaje** (`panic = "abort"`, sin consola).
 - Si el icono de bandeja no podía crearse al iniciar sesión (el Explorador aún no tiene barra de tareas), la ventana
   quedaba oculta y sin icono: ahora se muestra minimizada y se reintenta crear el icono cada 2 s.
-- NVML se reintenta hasta ~35 s al iniciar sesión (el driver puede no estar listo) y el LED se vuelve a detectar al
-  reintentar el perfil de inicio.
+- NVML se reintenta hasta ~66 s al iniciar sesión (el driver puede no estar listo) y el perfil de inicio se
+  reintenta hasta 5 veces a lo largo de ~75 s, volviendo a detectar el LED si hace falta.
 - Una sola instancia: si la de la bandeja ya está en marcha, abrir otra avisa en vez de duplicar el control de GPU.
+  La comprobación se hace **antes** de tocar el hardware.
 
 ## Tras suspender o hibernar
 
 Al reanudar el PC el driver restablece el overclock, el límite de potencia, los ventiladores y el LED, y antes había
-que volver a aplicar el perfil a mano. Ahora GPU PY recuerda **lo último que aplicaste** (overclock, ventilador, LED,
+que volver a aplicar el perfil a mano. Ahora GPU recuerda **lo último que aplicaste** (overclock, ventilador, LED,
 o el perfil de inicio) y lo reaplica solo:
 
 - La reanudación se detecta por el salto del reloj entre dos tics del programa (los temporizadores se detienen mientras
@@ -134,6 +149,8 @@ Auditoría y cambios (la causa más probable de que redimensionar se entrecortar
   Con la ventana en la bandeja se lee cada 5 s.
 - **Gráfica del historial más ligera**: ~60 puntos por serie, sin uniones redondeadas y un solo relleno.
   Los trazos vectoriales se vuelven a teselar en cada fotograma, así que menos geometría = redimensionar más fluido.
+- **Gráfica de la curva adaptable**: el lienzo SVG (440×250) se estira con el ancho disponible en lugar de quedarse
+  fijo en 440 px; incluye relleno bajo la curva y un punto que marca la temperatura actual sobre la curva.
 - **Sin `opacity` enlazado** en slider/interruptor/botón (puede forzar capas de dibujo aparte); los estados
   deshabilitados se resuelven con colores.
 - **Aviso y diálogo con altura determinista**: el aviso mide el texto en una línea y su alto es 1, 2 o 3 líneas;
@@ -155,13 +172,15 @@ cargo test
   potencia con sus errores, interpolación de la curva). Rust debe reproducirlos idénticos. Para regenerar:
   `python3 scripts/gen_golden.py /ruta/a/GPU-PY`.
 - `tests/led_fix.rs` — el arreglo del LED y que **nunca** se escribe fuera de la lista blanca de registros.
-- `tests/core.rs` — perfiles (formato Python, campos ausentes, archivo corrupto con copia `.bak`), demo, gráficas.
+- `tests/core.rs` — perfiles (formato Python, campos ausentes, archivo corrupto con copia `.bak`), demo, gráficas,
+  normalización de curvas (duplicados, vacías) y migración de datos desde `GPU PY`/`VelocityPy`.
 - `tests/resume.rs` — tras «reiniciar» el driver se restauran overclock, ventilador y LED; reintentos si el driver no está listo; respeta el ajuste desactivado.
 - `tests/startup.rs` — arranque con `--startup` sin bandeja: la ventana no queda invisible y los temporizadores siguen vivos con la ventana oculta.
-- Pruebas unitarias de autostart (XML, lectura de la tarea, tarea rota), registro, instalación y el lector de telemetría.
+- Pruebas unitarias de autostart (XML con SID y reinicio automático, lectura de la tarea, tarea rota, migración de
+  la tarea antigua), escritura atómica, registro, instalación y el lector de telemetría.
 
 `cargo run --example screenshot` renderiza todas las páginas a PNG sin necesidad de ventana
-(`GPUPY_SCREENSHOT=1 cargo run --example screenshot -- ./capturas`).
+(`GPU_SCREENSHOT=1 cargo run --example screenshot -- ./capturas`).
 
 ## Qué NO he podido verificar (léelo antes de usarlo)
 
@@ -175,7 +194,7 @@ Se desarrolló en Linux, sin Windows ni GPU NVIDIA. Esto **compila y pasa prueba
   vez se dedujo de VelocityX; el riesgo de fondo es el mismo que ya tenía el proyecto.
 - La interfaz se revisó visualmente solo con el renderizador por software en Linux.
 
-Sugerencia para la primera prueba en tu PC: `gpu-py --oc-info`, `gpu-py --led-info`, luego la interfaz en `--demo`,
+Sugerencia para la primera prueba en tu PC: `gpu --oc-info`, `gpu --led-info`, luego la interfaz en `--demo`,
 y después cambios pequeños (potencia/offset) comprobando la temperatura.
 
 ## Diferencias respecto a la versión Python
@@ -184,7 +203,9 @@ y después cambios pequeños (potencia/offset) comprobando la temperatura.
 - **Notificaciones** del globo de la bandeja: no hay (los avisos se muestran dentro de la ventana).
 - **Minimizar → bandeja** se detecta por sondeo cada 250 ms (Slint no emite un evento de minimizado).
 - Zonas de LED: casillas por zona (hasta 32).
-- Versión **3.1.0**.
+- Versión **3.2.0**: la app pasa a llamarse **GPU** (`gpu.exe`, tarea «GPU», datos en `%APPDATA%\GPU`) y se
+  añaden la gráfica de curva adaptable, el arranque con Windows más fiable y el guardado atómico de perfiles.
+  El repositorio mantiene su nombre original.
 
 ## Licencia
 

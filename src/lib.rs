@@ -1,4 +1,4 @@
-//! GPU PY — monitor, overclock, ventiladores y LED/RGB para GPUs NVIDIA.
+//! GPU — monitor, overclock, ventiladores y LED/RGB para GPUs NVIDIA.
 pub mod app;
 pub mod applog;
 pub mod autostart;

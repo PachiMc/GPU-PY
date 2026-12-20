@@ -1,6 +1,6 @@
 //! Lógica independiente de la interfaz: perfiles, ajustes, aplicación de perfiles, detección de hardware.
 
-use crate::backend::GpuBackend;
+use crate::backend::{GpuBackend, MIN_FAN_PCT};
 use crate::error::{HwError, HwResult};
 use crate::nvapi::fake::FakeNvapi;
 use crate::nvapi::i2c::{self, FakeBus, PalitLed};
@@ -8,9 +8,11 @@ use crate::nvapi::illum::IllumLed;
 use crate::nvapi::{LedController, parse_color};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub const APP_NAME: &str = "GPU PY";
+pub const APP_NAME: &str = "GPU";
+/// Nombres usados por versiones anteriores: se migran solos al arrancar.
+pub const LEGACY_NAMES: [&str; 2] = ["GPU PY", "VelocityPy"];
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const DEFAULT_CURVE: [(i32, i32); 5] = [(30, 30), (50, 40), (65, 60), (75, 80), (85, 100)];
@@ -18,24 +20,39 @@ pub const DEFAULT_CURVE: [(i32, i32); 5] = [(30, 30), (50, 40), (65, 60), (75, 8
 pub const SAFETY_TEMP: f64 = 88.0;
 
 // --------------------------------------------------------------------------------------------
-// Carpeta de datos (%APPDATA%\GPU PY — igual que la versión Python, así se conservan los perfiles)
+// Carpeta de datos (%APPDATA%\GPU; migra perfiles y ajustes de «GPU PY» / «VelocityPy»)
 // --------------------------------------------------------------------------------------------
-pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("GPU_PY_DATA_DIR")
+pub fn data_base() -> PathBuf {
+    std::env::var_os("GPU_DATA_DIR")
+        .or_else(|| std::env::var_os("GPU_PY_DATA_DIR"))
         .map(|d| PathBuf::from(d).join("_base"))
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
         .unwrap_or_else(|| {
-            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .unwrap_or_default();
             PathBuf::from(home).join(".config")
-        });
+        })
+}
+
+/// Carpeta de datos dentro de `base`, creando la nueva y copiando la de versiones anteriores si falta.
+pub fn data_dir_at(base: &Path) -> PathBuf {
     let path = base.join(APP_NAME);
     let _ = std::fs::create_dir_all(&path);
-    // migración desde la versión anterior
-    let old = base.join("VelocityPy");
-    if old.join("profiles.json").exists() && !path.join("profiles.json").exists() {
-        let _ = std::fs::copy(old.join("profiles.json"), path.join("profiles.json"));
+    for old in LEGACY_NAMES {
+        let old = base.join(old);
+        for file in ["profiles.json", "settings.json"] {
+            let (src, dst) = (old.join(file), path.join(file));
+            if src.is_file() && !dst.exists() {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
     }
     path
+}
+
+pub fn data_dir() -> PathBuf {
+    data_dir_at(&data_base())
 }
 
 // --------------------------------------------------------------------------------------------
@@ -53,7 +70,12 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { start_minimized: true, startup_profile: None, tray_enabled: true, reapply_on_resume: true }
+        Self {
+            start_minimized: true,
+            startup_profile: None,
+            tray_enabled: true,
+            reapply_on_resume: true,
+        }
     }
 }
 
@@ -67,8 +89,23 @@ impl Settings {
 
     pub fn save(&self) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(data_dir().join("settings.json"), text)
+        write_atomic(&data_dir().join("settings.json"), &text)
     }
+}
+
+/// Escribe primero a un temporal y luego lo renombra: un corte de luz no deja el JSON a medias.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    if std::fs::rename(&tmp, path).is_err() {
+        // En Windows el renombrado puede fallar si el destino existe o está bloqueado un instante.
+        let _ = std::fs::remove_file(path);
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 /// Estado del LED. `mode`: keep | static | breathing | off | default | cycle | strobe
@@ -133,7 +170,11 @@ impl Default for Profile {
 
 pub fn default_profile(be: &dyn GpuBackend) -> Profile {
     let l = be.limits();
-    Profile { power_w: l.power_default_w, lock_mhz: l.max_core_clock, ..Profile::default() }
+    Profile {
+        power_w: l.power_default_w,
+        lock_mhz: l.max_core_clock,
+        ..Profile::default()
+    }
 }
 
 pub struct ProfileStore {
@@ -155,7 +196,11 @@ impl ProfileStore {
             },
             Err(_) => (BTreeMap::new(), false),
         };
-        Self { path, data, corrupt }
+        Self {
+            path,
+            data,
+            corrupt,
+        }
     }
 
     pub fn save(&mut self) -> std::io::Result<()> {
@@ -165,7 +210,7 @@ impl ProfileStore {
             self.corrupt = false;
         }
         let text = serde_json::to_string_pretty(&self.data).map_err(std::io::Error::other)?;
-        std::fs::write(&self.path, text)
+        write_atomic(&self.path, &text)
     }
 
     /// Nombres ordenados.
@@ -194,9 +239,12 @@ pub fn apply_led_state(led: &mut dyn LedController, st: &LedState) -> HwResult<(
                 led.set_strobe(parse_color(&st.color)?, speed, reverse)
             }
         }
-        "breathing" => {
-            led.set_breathing(parse_color(&st.color)?, parse_color(&st.color2)?, st.period.max(0) as u32, zones)
-        }
+        "breathing" => led.set_breathing(
+            parse_color(&st.color)?,
+            parse_color(&st.color2)?,
+            st.period.max(0) as u32,
+            zones,
+        ),
         _ => led.set_static(parse_color(&st.color)?, st.brightness, zones),
     }
 }
@@ -225,7 +273,11 @@ pub fn apply_profile_to_backend(
     run("Offset del núcleo", be.set_core_offset(p.core_off), false);
     run("Offset de la memoria", be.set_mem_offset(p.mem_off), false);
     if p.lock_on {
-        run("Bloqueo de reloj", be.lock_clocks(210, p.lock_mhz.max(0) as u32), false);
+        run(
+            "Bloqueo de reloj",
+            be.lock_clocks(210, p.lock_mhz.max(0) as u32),
+            false,
+        );
     } else {
         run("Bloqueo de reloj", be.unlock_clocks(), true);
     }
@@ -242,8 +294,33 @@ pub fn apply_profile_to_backend(
     errs
 }
 
+/// Ordena, limita y quita duplicados de una curva (si hay temperaturas repetidas gana la velocidad
+/// mayor, que es la opción segura). Si no quedan al menos dos puntos, devuelve la curva de fábrica.
+pub fn normalize_curve(curve: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let mut pts: Vec<(i32, i32)> = curve
+        .iter()
+        .map(|&(t, p)| (t.clamp(20, 95), p.clamp(MIN_FAN_PCT, 100)))
+        .collect();
+    pts.sort_unstable();
+    let mut out: Vec<(i32, i32)> = Vec::with_capacity(pts.len());
+    for (t, p) in pts {
+        match out.last_mut() {
+            Some(last) if last.0 == t => last.1 = last.1.max(p),
+            _ => out.push((t, p)),
+        }
+    }
+    if out.len() >= 2 {
+        out
+    } else {
+        DEFAULT_CURVE.to_vec()
+    }
+}
+
 /// Interpolación lineal de la curva de ventiladores.
 pub fn interpolate(curve: &[(i32, i32)], temp: f64) -> i32 {
+    if curve.is_empty() {
+        return 100; // sin curva, lo seguro es refrigerar al máximo
+    }
     let mut pts = curve.to_vec();
     pts.sort_unstable();
     let (first, last) = (pts[0], pts[pts.len() - 1]);
@@ -286,7 +363,9 @@ pub fn make_led(demo: bool) -> (Option<Box<dyn LedController>>, Option<String>) 
             if led.protocol.is_some() {
                 return (Some(Box::new(led)), None);
             }
-            problems.push("I2C: no se detectó un controlador LED PALIT (dispositivos 0x92 / 0x10).".into());
+            problems.push(
+                "I2C: no se detectó un controlador LED PALIT (dispositivos 0x92 / 0x10).".into(),
+            );
         }
         Err(e) => problems.push(format!("I2C: {e}")),
     }
@@ -294,7 +373,11 @@ pub fn make_led(demo: bool) -> (Option<Box<dyn LedController>>, Option<String>) 
 }
 
 pub fn i2c_scan_text(demo: bool) -> HwResult<String> {
-    let bus: Box<dyn i2c::I2cBus> = if demo { Box::new(FakeBus::standard()) } else { i2c::open_real_bus()? };
+    let bus: Box<dyn i2c::I2cBus> = if demo {
+        Box::new(FakeBus::standard())
+    } else {
+        i2c::open_real_bus()?
+    };
     Ok(i2c::scan_report(&PalitLed::new(bus)))
 }
 

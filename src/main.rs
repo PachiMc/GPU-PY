@@ -37,5 +37,5 @@ fn main() {
     if std::env::args().len() > 1 {
         attach_parent_console();
     }
-    std::process::exit(gpu_py::cli::run());
+    std::process::exit(gpu::cli::run());
 }

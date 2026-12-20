@@ -1,4 +1,4 @@
-//! Icono de GPU PY en la bandeja del sistema.
+//! Icono de GPU en la bandeja del sistema.
 //!
 //! En Windows usa el crate `tray-icon` (corre en el hilo de la interfaz: Slint/winit ya bombea los mensajes
 //! de Windows y los eventos se consultan con `poll()`). En otros sistemas es un sustituto que nunca se
@@ -76,7 +76,7 @@ mod imp {
     }
 
     fn load_icon() -> Option<Icon> {
-        let img = image::load_from_memory(include_bytes!("../assets/gpupy.png")).ok()?;
+        let img = image::load_from_memory(include_bytes!("../assets/gpu.png")).ok()?;
         let img = img.resize(64, 64, image::imageops::FilterType::Lanczos3).to_rgba8();
         let (w, h) = img.dimensions();
         Icon::from_rgba(img.into_raw(), w, h).ok()
@@ -96,7 +96,7 @@ mod imp {
                 self.cached = load_icon(); // se decodifica una sola vez
             }
             let Some(icon) = self.cached.clone() else { return false };
-            let show = MenuItem::new("Mostrar GPU PY", true, None);
+            let show = MenuItem::new("Mostrar GPU", true, None);
             let apply = MenuItem::new("Aplicar perfil de inicio", true, None);
             let quit = MenuItem::new("Salir", true, None);
             let menu = Menu::new();
@@ -179,11 +179,10 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[cfg(not(windows))]
     #[test]
     fn without_tray_start_fails_and_is_rate_limited() {
+        use super::TrayController;
         let mut t = TrayController::new();
         assert!(!t.start());
         assert!(t.retry_after.is_some(), "tras un fallo no debe reintentar de inmediato");

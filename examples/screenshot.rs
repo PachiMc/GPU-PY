@@ -1,11 +1,11 @@
 //! Renderiza cada página de la interfaz con el renderizador por software y guarda PNG.
 //! Sirve para revisar el diseño sin pantalla:
 //!
-//!   GPUPY_SCREENSHOT=1 cargo run --example screenshot -- ./capturas
+//!   GPU_SCREENSHOT=1 cargo run --example screenshot -- ./capturas
 
-use gpu_py::app::{App, State};
-use gpu_py::backend::DemoBackend;
-use gpu_py::core::make_led;
+use gpu::app::{App, State};
+use gpu::backend::DemoBackend;
+use gpu::core::make_led;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize};
@@ -28,15 +28,16 @@ const SAMPLE_PROFILES: &str = r##"{
              "fan_mode": "auto", "fan_manual": 50, "curve": [[30,30],[50,40],[65,60],[75,80],[85,100]], "led": null}
 }"##;
 
-fn shot(win: &MinimalSoftwareWindow, path: &std::path::Path) {
-    const W: usize = 1120;
-    const H: usize = 760;
-    let mut buf = vec![slint::Rgb8Pixel::default(); W * H];
+fn shot(win: &MinimalSoftwareWindow, path: &std::path::Path, w: usize, h: usize) {
+    let mut buf = vec![slint::Rgb8Pixel::default(); w * h];
     win.draw_if_needed(|r| {
-        r.render(&mut buf, W);
+        r.render(&mut buf, w);
     });
     let raw: Vec<u8> = buf.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-    image::RgbImage::from_raw(W as u32, H as u32, raw).unwrap().save(path).unwrap();
+    image::RgbImage::from_raw(w as u32, h as u32, raw)
+        .unwrap()
+        .save(path)
+        .unwrap();
 }
 
 fn settle() {
@@ -47,14 +48,15 @@ fn settle() {
 }
 
 fn main() {
-    let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "capturas".into()));
+    let out =
+        std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "capturas".into()));
     std::fs::create_dir_all(&out).unwrap();
-    let data = std::env::temp_dir().join("gpupy_shots");
-    let app_dir = data.join("_base").join("GPU PY");
+    let data = std::env::temp_dir().join("gpu_shots");
+    let app_dir = data.join("_base").join("GPU");
     std::fs::create_dir_all(&app_dir).unwrap();
     std::fs::write(app_dir.join("profiles.json"), SAMPLE_PROFILES).unwrap();
     // SAFETY: programa de un solo hilo, se fija antes de crear nada.
-    unsafe { std::env::set_var("GPU_PY_DATA_DIR", &data) };
+    unsafe { std::env::set_var("GPU_DATA_DIR", &data) };
 
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(P(win.clone()))).unwrap();
@@ -69,7 +71,14 @@ fn main() {
         std::thread::sleep(Duration::from_millis(1050)); // deja correr la telemetría
         slint::platform::update_timers_and_animations();
     }
-    let pages = ["monitor", "overclock", "ventiladores", "led", "perfiles", "ajustes"];
+    let pages = [
+        "monitor",
+        "overclock",
+        "ventiladores",
+        "led",
+        "perfiles",
+        "ajustes",
+    ];
     for (i, name) in pages.iter().enumerate() {
         st.set_page(i as i32);
         if *name == "perfiles" {
@@ -79,16 +88,26 @@ fn main() {
             st.set_led_mode(2);
         }
         settle();
-        shot(&win, &out.join(format!("{i}_{name}.png")));
+        shot(&win, &out.join(format!("{i}_{name}.png")), 1120, 760);
         println!("capturada {name}");
     }
     st.set_page(1);
     st.set_dialog_title("Antes de continuar".into());
-    st.set_dialog_message("Modificar frecuencias, potencia o ventiladores puede causar inestabilidad.".into());
+    st.set_dialog_message(
+        "Modificar frecuencias, potencia o ventiladores puede causar inestabilidad.".into(),
+    );
     st.set_dialog_cancel("Cancelar".into());
     st.set_dialog_visible(true);
     st.set_toast_text("Overclock aplicado correctamente.".into());
     st.set_toast_visible(true);
     settle();
-    shot(&win, &out.join("6_dialogo.png"));
+    shot(&win, &out.join("6_dialogo.png"), 1120, 760);
+
+    st.set_dialog_visible(false);
+    st.set_toast_visible(false);
+    st.set_page(2);
+    win.set_size(PhysicalSize::new(1600, 900));
+    settle();
+    shot(&win, &out.join("7_ventiladores_maximizado.png"), 1600, 900);
+    println!("capturada ventiladores maximizado");
 }

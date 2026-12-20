@@ -2,12 +2,12 @@
 //! (p. ej. una respiración) no debe sobrevivir a un color fijo, y si el controlador no acepta la
 //! escritura, se verifica leyendo de vuelta y se reintenta.
 
-use gpu_py::error::HwResult;
-use gpu_py::nvapi::fake::FakeNvapi;
-use gpu_py::nvapi::i2c::{DEV_NEW, FakeBus, I2cBus, PalitLed};
-use gpu_py::nvapi::illum::{IllumApi, IllumLed, IllumParams, MODE_MANUAL};
-use gpu_py::nvapi::raw::GpuHandle;
-use gpu_py::nvapi::LedController;
+use gpu::error::HwResult;
+use gpu::nvapi::fake::FakeNvapi;
+use gpu::nvapi::i2c::{DEV_NEW, FakeBus, I2cBus, PalitLed};
+use gpu::nvapi::illum::{IllumApi, IllumLed, IllumParams, MODE_MANUAL};
+use gpu::nvapi::raw::GpuHandle;
+use gpu::nvapi::LedController;
 use std::cell::Cell;
 use std::rc::Rc;
 

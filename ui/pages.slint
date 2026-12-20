@@ -148,6 +148,123 @@ component CurveRowEdit inherits HorizontalLayout {
     Text { text: "%"; font-size: 12px; color: Theme.muted; vertical-alignment: center; width: 20px; horizontal-alignment: center; }
 }
 
+// Gráfica de la curva: el lienzo SVG mide 440×250 y se estira con el ancho disponible de la tarjeta.
+// Las etiquetas y marcadores usan las mismas proporciones (34/440, 394/440, 8/250, 218/250) que los
+// trazos generados en `src/app.rs::refresh_curve`, así todo queda alineado en cualquier tamaño.
+component CurveChart inherits Rectangle {
+    height: 250px;
+    horizontal-stretch: 1;
+    min-width: 380px;
+
+    // Los Path de Slint escalan la geometría al rectángulo del elemento pero el grosor del trazo se
+    // queda en píxeles físicos y el ajuste (`fit: fill`) encoge el área dibujada en sw/2 por lado.
+    // Por eso las posiciones se calculan con el mismo inset que los trazos de la curva (2.6 px).
+    private property <length> sw-line: 2.6px;
+    private property <float> k-left: 0.07727273;    // 34 / 440
+    private property <float> k-plot-w: 0.89545455;  // 394 / 440
+    private property <float> k-top: 0.032;          // 8 / 250
+    private property <float> k-plot-h: 0.872;       // 218 / 250
+    private property <length> plot-left: root.sw-line / 2 + (root.width - root.sw-line) * root.k-left;
+    private property <length> plot-w: (root.width - root.sw-line) * root.k-plot-w;
+    private property <length> plot-top: root.sw-line / 2 + (root.height - root.sw-line) * root.k-top;
+    private property <length> plot-h: (root.height - root.sw-line) * root.k-plot-h;
+    private property <length> plot-bottom: root.plot-top + root.plot-h;
+
+    for v in [0, 25, 50, 75, 100]: Text {
+        x: 0;
+        width: root.plot-left - 6px;
+        y: root.plot-top + root.plot-h * (1 - v / 100) - self.height / 2;
+        text: v;
+        font-size: 10px;
+        color: Theme.muted;
+        horizontal-alignment: right;
+    }
+    for t in [20, 35, 50, 65, 80, 95]: Text {
+        x: root.plot-left + root.plot-w * (t - 20) / 75 - 20px;
+        y: root.plot-bottom + 6px;
+        width: 40px;
+        text: t + "°";
+        font-size: 10px;
+        color: Theme.muted;
+        horizontal-alignment: center;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 440;
+        viewbox-height: 250;
+        fit: ImageFit.fill;
+        commands: State.curve-fill;
+        stroke-width: 2.6px;
+        stroke: transparent;
+        fill: Theme.ok.with-alpha(0.12);
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 440;
+        viewbox-height: 250;
+        fit: ImageFit.fill;
+        commands: State.curve-grid;
+        stroke: Theme.track;
+        stroke-width: 1px;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 440;
+        viewbox-height: 250;
+        fit: ImageFit.fill;
+        commands: State.curve-line;
+        stroke: Theme.ok;
+        stroke-width: 2.6px;
+    }
+    // Puntos de la curva: rectángulos redondos de tamaño constante (no se deforman al estirar).
+    for dot in [
+        { x: State.dot1-x, y: State.dot1-y },
+        { x: State.dot2-x, y: State.dot2-y },
+        { x: State.dot3-x, y: State.dot3-y },
+        { x: State.dot4-x, y: State.dot4-y },
+        { x: State.dot5-x, y: State.dot5-y },
+    ]: Rectangle {
+        visible: dot.x >= 0;
+        x: root.sw-line / 2 + (root.width - root.sw-line) * (dot.x / 440) - 4.5px;
+        y: root.sw-line / 2 + (root.height - root.sw-line) * (dot.y / 250) - 4.5px;
+        width: 9px;
+        height: 9px;
+        border-radius: 4.5px;
+        background: Theme.surface;
+        border-width: 2px;
+        border-color: Theme.ok;
+    }
+    Rectangle {
+        visible: State.marker-x >= 0;
+        x: root.sw-line / 2 + (root.width - root.sw-line) * (State.marker-x / 440) - 1px;
+        y: root.plot-top;
+        width: 2px;
+        height: root.plot-h;
+        background: Theme.warn.with-alpha(0.78);
+    }
+    Rectangle {
+        visible: State.marker-x >= 0;
+        x: root.sw-line / 2 + (root.width - root.sw-line) * (State.marker-x / 440) - 5px;
+        y: root.sw-line / 2 + (root.height - root.sw-line) * (State.marker-y / 250) - 5px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Theme.warn;
+        border-width: 2px;
+        border-color: Theme.surface;
+    }
+    Rectangle {
+        x: root.sw-line / 2 + (root.width - root.sw-line) * (State.safety-x / 440) - 0.5px;
+        y: root.plot-top;
+        width: 1px;
+        height: root.plot-h;
+        background: Theme.danger.with-alpha(0.5);
+    }
+}
+
 export component FanPage inherits ScrollView {
     VerticalLayout {
         padding: Theme.pad;
@@ -168,51 +285,12 @@ export component FanPage inherits ScrollView {
         }
         Card {
             title: "Curva personalizada";
-            subtitle: "A ≥ 88 °C el ventilador se fuerza al 100 % y al cerrar GPU PY vuelve a automático.";
+            subtitle: "A ≥ 88 °C el ventilador se fuerza al 100 % y al cerrar GPU vuelve a automático.";
             HorizontalLayout {
                 spacing: 24px;
-                alignment: start;
-                Rectangle {
-                    width: 440px;
-                    height: 250px;
-                    for v in [0, 25, 50, 75, 100]: Text {
-                        x: 0;
-                        width: 28px;
-                        y: 8px + 218px * (1 - v / 100) - self.height / 2;
-                        text: v;
-                        font-size: 10px;
-                        color: Theme.muted;
-                        horizontal-alignment: right;
-                    }
-                    for t in [20, 35, 50, 65, 80, 95]: Text {
-                        x: 34px + 394px * (t - 20) / 75 - 20px;
-                        y: 232px;
-                        width: 40px;
-                        text: t + "°";
-                        font-size: 10px;
-                        color: Theme.muted;
-                        horizontal-alignment: center;
-                    }
-                    Path { width: 440px; height: 250px; viewbox-width: 440; viewbox-height: 250; commands: State.curve-grid; stroke: Theme.track; stroke-width: 1px; }
-                    Path { width: 440px; height: 250px; viewbox-width: 440; viewbox-height: 250; commands: State.curve-line; stroke: Theme.ok; stroke-width: 2.6px; }
-                    Path { width: 440px; height: 250px; viewbox-width: 440; viewbox-height: 250; commands: State.curve-points; stroke: Theme.ok; stroke-width: 2px; fill: Theme.surface; }
-                    Rectangle {
-                        visible: State.marker-x >= 0;
-                        x: State.marker-x * 1px - 1px;
-                        y: 8px;
-                        width: 2px;
-                        height: 218px;
-                        background: Theme.warn.with-alpha(0.78);
-                    }
-                    Rectangle {
-                        x: State.safety-x * 1px;
-                        y: 8px;
-                        width: 1px;
-                        height: 218px;
-                        background: Theme.danger.with-alpha(0.5);
-                    }
-                }
+                CurveChart { }
                 VerticalLayout {
+                    horizontal-stretch: 0;
                     spacing: 6px;
                     alignment: start;
                     HorizontalLayout {
@@ -448,9 +526,9 @@ export component SettingsPage inherits ScrollView {
         PageHeader { title: "Ajustes"; subtitle: "Inicio con el sistema e información de la aplicación."; }
         Card {
             title: "Inicio con Windows";
-            subtitle: "GPU PY crea una tarea del Programador de tareas con privilegios elevados, así Windows no pide permiso de administrador cada vez.";
+            subtitle: "GPU crea una tarea del Programador de tareas con privilegios elevados, así Windows no pide permiso de administrador cada vez.";
             SwitchRow {
-                title: "Iniciar GPU PY al iniciar sesión";
+                title: "Iniciar GPU al iniciar sesión";
                 hint: State.autostart-supported ? "Se abre unos segundos después de entrar a Windows." : "Solo disponible en Windows.";
                 enabled: State.autostart-supported;
                 checked <=> State.autostart-on;
@@ -470,7 +548,7 @@ export component SettingsPage inherits ScrollView {
             }
             SwitchRow {
                 title: "Reaplicar tras suspender o hibernar";
-                hint: "Al reanudar el PC el driver restablece overclock, ventiladores y LED. GPU PY vuelve a aplicar lo último que aplicaste.";
+                hint: "Al reanudar el PC el driver restablece overclock, ventiladores y LED. GPU vuelve a aplicar lo último que aplicaste.";
                 checked <=> State.reapply-on-resume;
                 toggled(_) => { State.settings-changed(); }
             }
@@ -504,7 +582,7 @@ export component SettingsPage inherits ScrollView {
         Card {
             title: "Información";
             for row in [
-                { k: "Versión", v: "GPU PY " + State.version },
+                { k: "Versión", v: "GPU " + State.version },
                 { k: "GPU", v: State.gpu-name },
                 { k: "Driver", v: State.driver },
                 { k: "Permisos", v: State.perm-text },

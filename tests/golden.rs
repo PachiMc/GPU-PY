@@ -3,14 +3,14 @@
 //! (Los LED se ponen en `legacy_behavior = true`: el port añade un arreglo de «estado colgado» que
 //! el original no tiene; ver `tests/led_fix.rs`.)
 
-use gpu_py::core::interpolate;
-use gpu_py::error::HwResult;
-use gpu_py::nvapi::fake::{FakeNvapi, FakeOcApi};
-use gpu_py::nvapi::i2c::{FakeBus, I2cBus, PalitLed, Protocol, scan_report};
-use gpu_py::nvapi::illum::{IllumApi, IllumLed, IllumParams, ZONE_RGB, ZONE_RGBW, ZONE_SINGLE};
-use gpu_py::nvapi::oc::{DOM_CORE, DOM_MEM, OcNvapi};
-use gpu_py::nvapi::raw::GpuHandle;
-use gpu_py::nvapi::LedController;
+use gpu::core::interpolate;
+use gpu::error::HwResult;
+use gpu::nvapi::fake::{FakeNvapi, FakeOcApi};
+use gpu::nvapi::i2c::{FakeBus, I2cBus, PalitLed, Protocol, scan_report};
+use gpu::nvapi::illum::{IllumApi, IllumLed, IllumParams, ZONE_RGB, ZONE_RGBW, ZONE_SINGLE};
+use gpu::nvapi::oc::{DOM_CORE, DOM_MEM, OcNvapi};
+use gpu::nvapi::raw::GpuHandle;
+use gpu::nvapi::LedController;
 use serde_json::{Value, json};
 use std::rc::Rc;
 
@@ -143,7 +143,7 @@ fn illum_section() -> Value {
 fn oc_run(api: FakeOcApi) -> Value {
     let api = Rc::new(api);
     struct Shared(Rc<FakeOcApi>);
-    use gpu_py::nvapi::oc::OcApi;
+    use gpu::nvapi::oc::OcApi;
     impl OcApi for Shared {
         fn ps_get(&self, b: &mut [u8]) -> i32 { self.0.ps_get(b) }
         fn ps_set(&self, b: &mut [u8]) -> i32 { self.0.ps_set(b) }

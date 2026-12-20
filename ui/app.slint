@@ -7,8 +7,8 @@ import { MonitorPage, OcPage, FanPage, LedPage, ProfilesPage, SettingsPage } fro
 export { State, Theme }
 
 export component AppWindow inherits Window {
-    title: "GPU PY";
-    icon: @image-url("../assets/gpupy.png");
+    title: "GPU";
+    icon: @image-url("../assets/gpu.png");
     preferred-width: 1120px;
     preferred-height: 760px;
     min-width: 1020px;
@@ -31,9 +31,8 @@ export component AppWindow inherits Window {
                     padding-bottom: 22px;
                     spacing: 10px;
                     alignment: start;
-                    Image { source: @image-url("../assets/gpupy.png"); width: 38px; height: 38px; }
-                    Text { text: "GPU"; font-size: 22px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 0; }
-                    Text { text: "PY"; font-size: 22px; font-weight: 700; color: Theme.accent; vertical-alignment: center; horizontal-stretch: 0; }
+                    Image { source: @image-url("../assets/gpu.png"); width: 38px; height: 38px; }
+                    Text { text: "GPU"; font-size: 22px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
                 }
                 VerticalLayout {
                     spacing: 4px;
@@ -190,15 +189,15 @@ export component AppWindow inherits Window {
 export component FatalWindow inherits Window {
     in property <string> message;
     callback dismiss();
-    title: "GPU PY";
-    icon: @image-url("../assets/gpupy.png");
+    title: "GPU";
+    icon: @image-url("../assets/gpu.png");
     background: Theme.surface;
     preferred-width: 480px;
     default-font-family: Theme.font;
     VerticalLayout {
         padding: 26px;
         spacing: 10px;
-        Text { text: "GPU PY"; font-size: 20px; font-weight: 700; color: Theme.text; }
+        Text { text: "GPU"; font-size: 20px; font-weight: 700; color: Theme.text; }
         Text { text: root.message; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
         HorizontalLayout {
             alignment: end;

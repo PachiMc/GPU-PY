@@ -1,17 +1,20 @@
 //! Ventana principal: conecta la interfaz Slint (`ui/*.slint`) con el backend.
 //! Equivale a `ui.py` de la versión Python.
 
-use crate::backend::{GpuBackend, MIN_FAN_PCT, Telemetry, is_admin};
+use crate::applog;
+use crate::backend::{GpuBackend, Telemetry, is_admin};
 use crate::core::{
-    APP_NAME, DEFAULT_CURVE, LedState, Profile, ProfileStore, SAFETY_TEMP, Settings, VERSION, apply_led_state,
-    apply_profile_to_backend, data_dir, default_profile, interpolate, led_mut,
+    APP_NAME, DEFAULT_CURVE, LedState, Profile, ProfileStore, SAFETY_TEMP, Settings, VERSION,
+    apply_led_state, apply_profile_to_backend, data_dir, default_profile, interpolate, led_mut,
+    normalize_curve,
 };
 use crate::nvapi::{LedController, color_hex, parse_color};
-use crate::applog;
 use crate::power::{RESUME_GAP_SECS, ResumeDetector, now_secs};
 use crate::reader::TelemetryReader;
 use crate::{autostart, install};
-use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
+};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -24,13 +27,34 @@ use crate::tray::{TrayAction, TrayController};
 const HISTORY: usize = 120;
 const FAN_MODES: [&str; 3] = ["auto", "manual", "curve"];
 const LED_MODES: [&str; 6] = ["keep", "static", "breathing", "off", "cycle", "strobe"];
-const LED_LABELS: [&str; 6] = ["No cambiar", "Color fijo", "Respiración", "Apagado", "Ciclo", "Estrobo"];
+const LED_LABELS: [&str; 6] = [
+    "No cambiar",
+    "Color fijo",
+    "Respiración",
+    "Apagado",
+    "Ciclo",
+    "Estrobo",
+];
 
 type Action = Box<dyn FnOnce(&Rc<App>)>;
 
 /// Esperas entre intentos de reaplicar tras reanudar (acumuladas: a los 4, 12 y 30 s). El driver y el
 /// controlador del LED tardan unos segundos en estar listos después de despertar.
-const RESUME_DELAYS: [Duration; 3] = [Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(18)];
+const RESUME_DELAYS: [Duration; 3] = [
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(18),
+];
+
+/// Esperas entre intentos del perfil de inicio si el driver aún no está listo (acumulan 75 s:
+/// 5, 13, 25, 45 y 75 s). Al iniciar sesión el driver y el LED pueden tardar bastante en responder.
+const STARTUP_RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_secs(5),
+    Duration::from_secs(8),
+    Duration::from_secs(12),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
+];
 
 #[derive(Clone)]
 struct OcApplied {
@@ -157,7 +181,11 @@ impl App {
         {
             let mut i = app.st.borrow_mut();
             if let Some(src) = i.be.telemetry_source() {
-                i.reader = Some(TelemetryReader::spawn(src, Duration::from_millis(1000), Duration::from_secs(5)));
+                i.reader = Some(TelemetryReader::spawn(
+                    src,
+                    Duration::from_millis(1000),
+                    Duration::from_secs(5),
+                ));
             }
         }
         app.populate_static(&ui);
@@ -204,19 +232,27 @@ impl App {
         if !startup && autostart::is_supported() {
             // Si el inicio con Windows apunta a un archivo que ya no existe, ofrecer repararlo.
             let weak = Rc::downgrade(&app);
-            app.startup_timer.start(TimerMode::SingleShot, Duration::from_millis(2500), move || {
-                if let Some(a) = weak.upgrade() {
-                    a.check_broken_autostart();
-                }
-            });
+            app.startup_timer.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(2500),
+                move || {
+                    if let Some(a) = weak.upgrade() {
+                        a.check_broken_autostart();
+                    }
+                },
+            );
         }
         if startup {
             let weak = Rc::downgrade(&app);
-            app.startup_timer.start(TimerMode::SingleShot, Duration::from_millis(1500), move || {
-                if let Some(a) = weak.upgrade() {
-                    a.run_startup(0, false);
-                }
-            });
+            app.startup_timer.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(1500),
+                move || {
+                    if let Some(a) = weak.upgrade() {
+                        a.run_startup(0, false);
+                    }
+                },
+            );
         }
         app
     }
@@ -251,7 +287,7 @@ impl App {
         if !l.oc_supported && !inner.be.is_demo() {
             st.set_oc_notice(ss(format!(
                 "No se pudo acceder a los offsets de reloj (ni por NVML ni por NVAPI).\nMotivo: {}\n\
-                 Ejecuta gpu-py --oc-info y envíame el resultado.",
+                 Ejecuta gpu --oc-info y envíame el resultado.",
                 inner.be.oc_error().unwrap_or("desconocido")
             )));
             st.set_oc_notice_kind(ss("warn"));
@@ -271,7 +307,7 @@ impl App {
             Some(led) => (led.describe(), led.num_zones() > 0),
             None => (
                 format!(
-                    "LED no disponible: {}\nEjecuta gpu-py --i2c-scan y envíame el archivo led_report.txt.",
+                    "LED no disponible: {}\nEjecuta gpu --i2c-scan y envíame el archivo led_report.txt.",
                     inner.led_error.as_deref().unwrap_or("sin información")
                 ),
                 false,
@@ -300,25 +336,37 @@ impl App {
         st.set_start_minimized(s.start_minimized);
         st.set_tray_enabled(s.tray_enabled);
         st.set_reapply_on_resume(s.reapply_on_resume);
-        st.set_startup_choice(ss(s.startup_profile.clone().unwrap_or_else(|| "Ninguno".into())));
-        st.set_perm_text(ss(if is_admin() || inner.be.is_demo() { "Administrador" } else { "Usuario estándar" }));
+        st.set_startup_choice(ss(s
+            .startup_profile
+            .clone()
+            .unwrap_or_else(|| "Ninguno".into())));
+        st.set_perm_text(ss(if is_admin() || inner.be.is_demo() {
+            "Administrador"
+        } else {
+            "Usuario estándar"
+        }));
         st.set_data_dir(ss(data_dir().display().to_string()));
     }
 
     fn start_timers(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.poll_timer.start(TimerMode::Repeated, Duration::from_millis(1000), move || {
-            if let Some(a) = weak.upgrade() {
-                a.poll();
-            }
-        });
+        self.poll_timer.start(
+            TimerMode::Repeated,
+            Duration::from_millis(1000),
+            move || {
+                if let Some(a) = weak.upgrade() {
+                    a.poll();
+                }
+            },
+        );
         // Minimizar → bandeja (Slint no avisa de la minimización, se consulta) y eventos del tray.
         let weak = Rc::downgrade(self);
-        self.watch_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
-            if let Some(a) = weak.upgrade() {
-                a.watch();
-            }
-        });
+        self.watch_timer
+            .start(TimerMode::Repeated, Duration::from_millis(250), move || {
+                if let Some(a) = weak.upgrade() {
+                    a.watch();
+                }
+            });
     }
 
     // =========================================================================================
@@ -384,7 +432,13 @@ impl App {
                 }
             });
         }
-        st.on_hex_of(|r, g, b| ss(color_hex((r.clamp(0, 255) as u8, g.clamp(0, 255) as u8, b.clamp(0, 255) as u8))));
+        st.on_hex_of(|r, g, b| {
+            ss(color_hex((
+                r.clamp(0, 255) as u8,
+                g.clamp(0, 255) as u8,
+                b.clamp(0, 255) as u8,
+            )))
+        });
     }
 
     // =========================================================================================
@@ -405,11 +459,15 @@ impl App {
             "warn" => 5500,
             _ => 3500,
         };
-        self.toast_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.global::<State>().set_toast_visible(false);
-            }
-        });
+        self.toast_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(ms),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.global::<State>().set_toast_visible(false);
+                }
+            },
+        );
     }
 
     fn alert(&self, title: &str, message: &str) {
@@ -483,16 +541,16 @@ impl App {
         ]
     }
 
-    /// Puntos válidos de la curva (ignora filas mal escritas), ordenados.
+    /// Puntos válidos de la curva (ignora filas mal escritas), ordenados, limitados y sin temperaturas repetidas.
     pub fn get_curve(&self) -> Vec<(i32, i32)> {
         let ui = self.ui();
-        let mut pts: Vec<(i32, i32)> = Self::curve_rows(&Self::state(&ui))
+        let pts: Vec<(i32, i32)> = Self::curve_rows(&Self::state(&ui))
             .iter()
-            .filter_map(|(t, p)| Some((t.trim().parse::<i32>().ok()?, p.trim().parse::<i32>().ok()?)))
-            .map(|(t, p)| (t.clamp(20, 95), p.clamp(MIN_FAN_PCT, 100)))
+            .filter_map(|(t, p)| {
+                Some((t.trim().parse::<i32>().ok()?, p.trim().parse::<i32>().ok()?))
+            })
             .collect();
-        pts.sort_unstable();
-        if pts.len() >= 2 { pts } else { DEFAULT_CURVE.to_vec() }
+        normalize_curve(&pts)
     }
 
     fn get_led_state(&self) -> LedState {
@@ -500,10 +558,17 @@ impl App {
         let s = Self::state(&ui);
         let zones = {
             let z = self.st.borrow().zones.clone();
-            (z.row_count() > 0).then(|| (0..z.row_count()).filter(|&i| z.row_data(i).unwrap_or(false)).collect())
+            (z.row_count() > 0).then(|| {
+                (0..z.row_count())
+                    .filter(|&i| z.row_data(i).unwrap_or(false))
+                    .collect()
+            })
         };
         LedState {
-            mode: LED_MODES.get(s.get_led_mode().max(0) as usize).unwrap_or(&"keep").to_string(),
+            mode: LED_MODES
+                .get(s.get_led_mode().max(0) as usize)
+                .unwrap_or(&"keep")
+                .to_string(),
             color: color_hex((s.get_r1() as u8, s.get_g1() as u8, s.get_b1() as u8)),
             color2: color_hex((s.get_r2() as u8, s.get_g2() as u8, s.get_b2() as u8)),
             brightness: s.get_led_bright(),
@@ -561,8 +626,14 @@ impl App {
             s.set_lock_mhz(p.lock_mhz);
             s.set_fan_mode(FAN_MODES.iter().position(|m| *m == p.fan_mode).unwrap_or(0) as i32);
             s.set_fan_manual(p.fan_manual);
-            for (i, (t, pc)) in p.curve.iter().take(5).enumerate() {
-                Self::set_curve_row(&s, i, &t.to_string(), &pc.to_string());
+            for i in 0..5 {
+                let (t, pc) = p
+                    .curve
+                    .get(i)
+                    .map_or((String::new(), String::new()), |(t, pc)| {
+                        (t.to_string(), pc.to_string())
+                    });
+                Self::set_curve_row(&s, i, &t, &pc);
             }
         }
         self.set_led_state(p.led.as_ref().unwrap_or(&LedState::default()));
@@ -643,13 +714,22 @@ impl App {
         let ui = self.ui();
         let s = Self::state(&ui);
         let manual = s.get_fan_manual();
-        self.st.borrow_mut().applied.fan = Some((FAN_MODES[s.get_fan_mode().clamp(0, 2) as usize].to_string(), manual));
+        self.st.borrow_mut().applied.fan = Some((
+            FAN_MODES[s.get_fan_mode().clamp(0, 2) as usize].to_string(),
+            manual,
+        ));
         let result = {
             let mut i = self.st.borrow_mut();
             match s.get_fan_mode() {
-                0 => i.be.fan_auto().map(|_| "Ventiladores en automático.".to_string()),
-                1 => i.be.set_fan(manual).map(|_| format!("Ventiladores fijos al {manual} %.")),
-                _ => Ok("Curva activa mientras GPU PY esté abierto.".to_string()),
+                0 => {
+                    i.be.fan_auto()
+                        .map(|_| "Ventiladores en automático.".to_string())
+                }
+                1 => {
+                    i.be.set_fan(manual)
+                        .map(|_| format!("Ventiladores fijos al {manual} %."))
+                }
+                _ => Ok("Curva activa mientras GPU esté abierto.".to_string()),
             }
         };
         match result {
@@ -666,7 +746,10 @@ impl App {
         s.set_fan_mode(0);
         s.set_fan_supported(false);
         self.st.borrow_mut().fan_supported = false;
-        self.alert("Ventiladores", &format!("{msg}\n\nEn muchas GeForce con Windows el driver no permite este control."));
+        self.alert(
+            "Ventiladores",
+            &format!("{msg}\n\nEn muchas GeForce con Windows el driver no permite este control."),
+        );
     }
 
     fn reset_all(&self) {
@@ -699,8 +782,12 @@ impl App {
             lock_on: p.lock_on,
             lock_mhz: p.lock_mhz,
         });
-        i.applied.fan = matches!(p.fan_mode.as_str(), "auto" | "manual" | "curve").then(|| (p.fan_mode.clone(), p.fan_manual));
-        i.applied.led = p.led.clone().filter(|l| !matches!(l.mode.as_str(), "keep" | "default"));
+        i.applied.fan = matches!(p.fan_mode.as_str(), "auto" | "manual" | "curve")
+            .then(|| (p.fan_mode.clone(), p.fan_manual));
+        i.applied.led = p
+            .led
+            .clone()
+            .filter(|l| !matches!(l.mode.as_str(), "keep" | "default"));
     }
 
     /// El PC acaba de despertar: el driver restableció overclock, ventiladores y LED.
@@ -727,21 +814,32 @@ impl App {
     fn schedule_reapply(self: &Rc<Self>, attempt: usize, delays: Vec<Duration>) {
         let Some(wait) = delays.get(attempt).copied() else {
             applog::log("reaplicar tras reanudar: se agotaron los intentos");
-            self.toast("No se pudieron reaplicar los ajustes tras reanudar. Aplícalos de nuevo.", "warn");
+            self.toast(
+                "No se pudieron reaplicar los ajustes tras reanudar. Aplícalos de nuevo.",
+                "warn",
+            );
             return;
         };
         let weak = Rc::downgrade(self);
-        self.resume_timer.start(TimerMode::SingleShot, wait, move || {
-            let Some(app) = weak.upgrade() else { return };
-            let errs = app.reapply_now();
-            if errs.is_empty() {
-                applog::log(&format!("reaplicar tras reanudar: correcto (intento {})", attempt + 1));
-                app.toast("Ajustes reaplicados tras reanudar.", "ok");
-            } else {
-                applog::log(&format!("reaplicar tras reanudar: intento {} con errores: {}", attempt + 1, errs.join(" | ")));
-                app.schedule_reapply(attempt + 1, delays.clone());
-            }
-        });
+        self.resume_timer
+            .start(TimerMode::SingleShot, wait, move || {
+                let Some(app) = weak.upgrade() else { return };
+                let errs = app.reapply_now();
+                if errs.is_empty() {
+                    applog::log(&format!(
+                        "reaplicar tras reanudar: correcto (intento {})",
+                        attempt + 1
+                    ));
+                    app.toast("Ajustes reaplicados tras reanudar.", "ok");
+                } else {
+                    applog::log(&format!(
+                        "reaplicar tras reanudar: intento {} con errores: {}",
+                        attempt + 1,
+                        errs.join(" | ")
+                    ));
+                    app.schedule_reapply(attempt + 1, delays.clone());
+                }
+            });
     }
 
     /// Vuelve a aplicar lo último aplicado y comprueba los offsets. Devuelve los errores (vacío = todo bien).
@@ -765,14 +863,20 @@ impl App {
             // Comprobación: el driver puede aceptar la orden y no quedarse con el valor.
             let l = i.be.limits().clone();
             if l.oc_supported {
-                let (want_core, want_mem) =
-                    (l.core_off_min.max(l.core_off_max.min(oc.core)), l.mem_off_min.max(l.mem_off_max.min(oc.mem)));
+                let (want_core, want_mem) = (
+                    l.core_off_min.max(l.core_off_max.min(oc.core)),
+                    l.mem_off_min.max(l.mem_off_max.min(oc.mem)),
+                );
                 let (got_core, got_mem) = (i.be.core_offset(), i.be.mem_offset());
                 if got_core != want_core {
-                    errs.push(format!("offset del núcleo: {got_core} MHz en lugar de {want_core} MHz"));
+                    errs.push(format!(
+                        "offset del núcleo: {got_core} MHz en lugar de {want_core} MHz"
+                    ));
                 }
                 if got_mem != want_mem {
-                    errs.push(format!("offset de la memoria: {got_mem} MHz en lugar de {want_mem} MHz"));
+                    errs.push(format!(
+                        "offset de la memoria: {got_mem} MHz en lugar de {want_mem} MHz"
+                    ));
                 }
             }
         }
@@ -812,8 +916,9 @@ impl App {
         self.refresh_curve(None);
     }
 
+    /// Genera los trazos SVG de la curva en el lienzo de diseño 440×250 (la interfaz los escala al ancho
+    /// disponible). `x`/`y` se usan tanto para los trazos como para la línea y el punto de temperatura actual.
     fn refresh_curve(&self, marker_temp: Option<f64>) {
-        // Mismos márgenes que las etiquetas de ejes de ui/pages.slint (lienzo 440×250)
         let (l, r, t, b) = (34.0, 428.0, 8.0, 226.0);
         let x = |temp: f64| l + (r - l) * (temp - 20.0) / 75.0;
         let y = |pct: f64| b - (b - t) * pct / 100.0;
@@ -823,22 +928,56 @@ impl App {
         for pct in [0.0, 25.0, 50.0, 75.0, 100.0] {
             grid += &format!("M{l:.1} {:.1} L{r:.1} {:.1} ", y(pct), y(pct));
         }
-        let mut line = format!("M{:.1} {:.1}", x(20.0), y(pts[0].1 as f64));
-        let mut dots = String::new();
+        let x0 = x(20.0);
+        let x1 = x(95.0);
+        let y_first = y(pts[0].1 as f64);
+        let y_last = y(pts[pts.len() - 1].1 as f64);
+        let mut line = format!("M{x0:.1} {y_first:.1}");
+        let mut fill = format!("M{x0:.1} {b:.1} L{x0:.1} {y_first:.1}");
+        let mut coords: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
         for (tp, pc) in &pts {
             let (px, py) = (x(*tp as f64), y(*pc as f64));
             line += &format!(" L{px:.1} {py:.1}");
-            dots += &format!("M{:.1} {py:.1} A4.5 4.5 0 1 0 {:.1} {py:.1} A4.5 4.5 0 1 0 {:.1} {py:.1} Z ", px - 4.5, px + 4.5, px - 4.5);
+            fill += &format!(" L{px:.1} {py:.1}");
+            coords.push((px, py));
         }
-        line += &format!(" L{:.1} {:.1}", x(95.0), y(pts[pts.len() - 1].1 as f64));
+        line += &format!(" L{x1:.1} {y_last:.1}");
+        fill += &format!(" L{x1:.1} {y_last:.1} L{x1:.1} {b:.1} Z");
+
+        let marker_x = marker_temp.map_or(-1.0, |temp| x(temp.clamp(20.0, 95.0)));
+        let marker_y = marker_temp.map_or(0.0, |temp| {
+            let pct = if temp >= SAFETY_TEMP {
+                100
+            } else {
+                interpolate(&pts, temp)
+            };
+            y(pct as f64)
+        });
 
         let ui = self.ui();
         let s = Self::state(&ui);
         s.set_curve_grid(ss(grid));
+        s.set_curve_fill(ss(fill));
         s.set_curve_line(ss(line));
-        s.set_curve_points(ss(dots));
+        let dot = |i: usize| coords.get(i).copied().unwrap_or((-1.0, 0.0));
+        let (x1, y1) = dot(0);
+        let (x2, y2) = dot(1);
+        let (x3, y3) = dot(2);
+        let (x4, y4) = dot(3);
+        let (x5, y5) = dot(4);
+        s.set_dot1_x(x1 as f32);
+        s.set_dot1_y(y1 as f32);
+        s.set_dot2_x(x2 as f32);
+        s.set_dot2_y(y2 as f32);
+        s.set_dot3_x(x3 as f32);
+        s.set_dot3_y(y3 as f32);
+        s.set_dot4_x(x4 as f32);
+        s.set_dot4_y(y4 as f32);
+        s.set_dot5_x(x5 as f32);
+        s.set_dot5_y(y5 as f32);
         s.set_safety_x(x(SAFETY_TEMP) as f32);
-        s.set_marker_x(marker_temp.map_or(-1.0, |t| x(t.clamp(20.0, 95.0)) as f32));
+        s.set_marker_x(marker_x as f32);
+        s.set_marker_y(marker_y as f32);
     }
 
     // =========================================================================================
@@ -847,12 +986,18 @@ impl App {
     fn led_color_changed(&self) {
         let ui = self.ui();
         let s = Self::state(&ui);
-        let (r, g, b) = if s.get_led_edit() == 0 { (s.get_r1(), s.get_g1(), s.get_b1()) } else { (s.get_r2(), s.get_g2(), s.get_b2()) };
+        let (r, g, b) = if s.get_led_edit() == 0 {
+            (s.get_r1(), s.get_g1(), s.get_b1())
+        } else {
+            (s.get_r2(), s.get_g2(), s.get_b2())
+        };
         s.set_hex_edit(ss(color_hex((r as u8, g as u8, b as u8))));
     }
 
     fn hex_entered(&self, text: &str) {
-        let Ok((r, g, b)) = parse_color(text) else { return };
+        let Ok((r, g, b)) = parse_color(text) else {
+            return;
+        };
         let ui = self.ui();
         let s = Self::state(&ui);
         if s.get_led_edit() == 0 {
@@ -866,13 +1011,19 @@ impl App {
         let st = self.get_led_state();
         let mut i = self.st.borrow_mut();
         let Some(led) = i.led.as_deref_mut() else {
-            let msg = format!("El control de LED no está disponible:\n{}", i.led_error.clone().unwrap_or_default());
+            let msg = format!(
+                "El control de LED no está disponible:\n{}",
+                i.led_error.clone().unwrap_or_default()
+            );
             drop(i);
             return self.alert("LED", &msg);
         };
         if st.mode == "keep" {
             drop(i);
-            return self.toast("Elige un efecto distinto de «No cambiar» para aplicar.", "warn");
+            return self.toast(
+                "Elige un efecto distinto de «No cambiar» para aplicar.",
+                "warn",
+            );
         }
         if st.zones.as_ref().is_some_and(Vec::is_empty) {
             drop(i);
@@ -911,13 +1062,20 @@ impl App {
     // =========================================================================================
     fn describe_profile(p: &Profile) -> String {
         let led = p.led.as_ref().map_or("keep", |l| l.mode.as_str());
-        let led_label = LED_MODES.iter().position(|m| *m == led).map_or(led, |i| LED_LABELS[i]);
+        let led_label = LED_MODES
+            .iter()
+            .position(|m| *m == led)
+            .map_or(led, |i| LED_LABELS[i]);
         let fan = match p.fan_mode.as_str() {
             "manual" => format!("fijo {} %", p.fan_manual),
             "curve" => "curva".to_string(),
             _ => "automático".to_string(),
         };
-        let lock = if p.lock_on { format!(" · techo {} MHz", p.lock_mhz) } else { String::new() };
+        let lock = if p.lock_on {
+            format!(" · techo {} MHz", p.lock_mhz)
+        } else {
+            String::new()
+        };
         format!(
             "Potencia {} W\nNúcleo {:+} MHz · Memoria {:+} MHz{lock}\nVentiladores: {fan}\nLED: {led_label}",
             p.power_w as i32, p.core_off, p.mem_off
@@ -928,7 +1086,9 @@ impl App {
         let ui = self.ui();
         let s = Self::state(&ui);
         let names = self.st.borrow().store.names();
-        s.set_profiles(ModelRc::new(VecModel::from(names.iter().map(|n| ss(n.as_str())).collect::<Vec<_>>())));
+        s.set_profiles(ModelRc::new(VecModel::from(
+            names.iter().map(|n| ss(n.as_str())).collect::<Vec<_>>(),
+        )));
         let mut startup = vec![ss("Ninguno")];
         startup.extend(names.iter().map(|n| ss(n.as_str())));
         s.set_startup_profiles(ModelRc::new(VecModel::from(startup)));
@@ -942,7 +1102,9 @@ impl App {
     }
 
     fn select_profile(&self, index: usize) {
-        let Some(name) = self.st.borrow().store.names().get(index).cloned() else { return };
+        let Some(name) = self.st.borrow().store.names().get(index).cloned() else {
+            return;
+        };
         let info = Self::describe_profile(&self.st.borrow().store.data[&name]);
         let ui = self.ui();
         let s = Self::state(&ui);
@@ -954,7 +1116,11 @@ impl App {
     fn save_profile(&self) {
         let ui = self.ui();
         let typed = Self::state(&ui).get_pname().trim().to_string();
-        let name = if typed.is_empty() { self.selected_profile().unwrap_or_default() } else { typed };
+        let name = if typed.is_empty() {
+            self.selected_profile().unwrap_or_default()
+        } else {
+            typed
+        };
         if name.is_empty() {
             return self.toast("Escribe un nombre para el perfil.", "warn");
         }
@@ -965,7 +1131,14 @@ impl App {
             i.store.save()
         };
         self.refresh_profiles();
-        if let Some(idx) = self.st.borrow().store.names().iter().position(|n| *n == name) {
+        if let Some(idx) = self
+            .st
+            .borrow()
+            .store
+            .names()
+            .iter()
+            .position(|n| *n == name)
+        {
             self.select_profile(idx);
         }
         match saved {
@@ -994,7 +1167,9 @@ impl App {
     }
 
     fn delete_profile(self: &Rc<Self>) {
-        let Some(name) = self.selected_profile() else { return };
+        let Some(name) = self.selected_profile() else {
+            return;
+        };
         self.ask(
             "Eliminar perfil",
             &format!("¿Eliminar el perfil «{name}»? No se puede deshacer."),
@@ -1053,7 +1228,7 @@ impl App {
             self.ask(
                 "Ubicación temporal",
                 &format!(
-                    "Estás ejecutando GPU PY desde:\n{}\n\nSi esa carpeta se borra, el inicio automático dejará de \
+                    "Estás ejecutando GPU desde:\n{}\n\nSi esa carpeta se borra, el inicio automático dejará de \
                      funcionar. ¿Lo instalo en una carpeta permanente ({})?",
                     install::current_exe().parent().map(|p| p.display().to_string()).unwrap_or_default(),
                     install::install_dir().display()
@@ -1075,38 +1250,68 @@ impl App {
                     }
                 },
                 Some(Box::new(|app| match autostart::enable(20, None) {
-                    Ok(()) => app.toast("GPU PY se iniciará con Windows.", "ok"),
+                    Ok(()) => app.toast("GPU se iniciará con Windows.", "ok"),
                     Err(e) => app.autostart_failed(true, &e.0),
                 })),
             );
             return;
         }
-        let r = if want { autostart::enable(20, None) } else { autostart::disable() };
+        let r = if want {
+            autostart::enable(20, None)
+        } else {
+            autostart::disable()
+        };
         match r {
             Ok(()) => self.toast(
-                if want { "GPU PY se iniciará con Windows." } else { "Inicio con Windows desactivado." },
+                if want {
+                    "GPU se iniciará con Windows."
+                } else {
+                    "Inicio con Windows desactivado."
+                },
                 "ok",
             ),
             Err(e) => self.autostart_failed(want, &e.0),
         }
     }
 
+    /// Si la tarea de inicio apunta a un archivo que ya no existe (o, en el .exe instalado, a otra copia
+    /// distinta de la que debería usar), ofrece repararla.
     fn check_broken_autostart(&self) {
-        let Some(cmd) = autostart::task_command() else { return };
-        if !autostart::task_is_broken(&cmd) {
+        let Some(cmd) = autostart::task_command() else {
+            return;
+        };
+        let preferred = install::autostart_exe();
+        let broken = autostart::task_is_broken(&cmd);
+        let outdated = !broken && install::is_frozen() && !autostart::same_exe(&cmd, &preferred);
+        if !broken && !outdated {
             return;
         }
-        applog::log(&format!("el inicio con Windows apunta a un archivo inexistente: {cmd}"));
+        let why = if broken {
+            format!(
+                "La tarea de inicio apunta a:\n{cmd}\n\nesa ruta ya no existe, por eso GPU no se abre al iniciar Windows."
+            )
+        } else {
+            format!(
+                "La tarea de inicio apunta a:\n{cmd}\n\nque es otra copia distinta de este ejecutable:\n{}",
+                preferred.display()
+            )
+        };
+        applog::log(&format!(
+            "el inicio con Windows necesita reparación (broken={broken}, outdated={outdated}): {cmd}"
+        ));
+        let target = preferred.clone();
+        let title = if broken {
+            "El inicio con Windows está roto"
+        } else {
+            "El inicio con Windows apunta a otra copia"
+        };
         self.ask(
-            "El inicio con Windows está roto",
-            &format!(
-                "La tarea de inicio apunta a:\n{cmd}\n\nese archivo ya no existe, por eso GPU PY no se abre al iniciar \
-                 Windows. ¿La repito para usar este ejecutable?"
-            ),
+            title,
+            &format!("{why}\n\n¿La actualizo para usar {}?", target.display()),
             "Reparar",
             "Ahora no",
             false,
-            |app| match autostart::enable(20, None) {
+            move |app| match autostart::enable(20, Some(&target)) {
                 Ok(()) => app.toast("Inicio con Windows reparado.", "ok"),
                 Err(e) => app.alert("Inicio con Windows", &e.0),
             },
@@ -1123,9 +1328,15 @@ impl App {
         let ui = self.ui();
         let s = Self::state(&ui);
         let (text, enabled) = if !install::is_frozen() {
-            ("Ejecutando una compilación de desarrollo (no aplica instalación).".to_string(), false)
+            (
+                "Ejecutando una compilación de desarrollo (no aplica instalación).".to_string(),
+                false,
+            )
         } else if install::is_installed() {
-            (format!("Instalado en:\n{}", install::installed_exe().display()), false)
+            (
+                format!("Instalado en:\n{}", install::installed_exe().display()),
+                false,
+            )
         } else {
             (
                 format!(
@@ -1149,7 +1360,13 @@ impl App {
                     }
                 }
                 self.refresh_install_status();
-                self.toast(&format!("Instalado en {}. Ya puedes borrar la descarga.", dst.display()), "ok");
+                self.toast(
+                    &format!(
+                        "Instalado en {}. Ya puedes borrar la descarga.",
+                        dst.display()
+                    ),
+                    "ok",
+                );
             }
             Err(e) => self.alert("Instalación", &e.0),
         }
@@ -1157,8 +1374,16 @@ impl App {
 
     fn open_data_dir(&self) {
         let path = data_dir();
-        let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
-        if std::process::Command::new(opener).arg(&path).spawn().is_err() {
+        let opener = if cfg!(windows) {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        if std::process::Command::new(opener)
+            .arg(&path)
+            .spawn()
+            .is_err()
+        {
             self.toast(&path.display().to_string(), "info");
         }
     }
@@ -1167,7 +1392,10 @@ impl App {
     fn run_startup(self: &Rc<Self>, attempt: u32, manual: bool) {
         let profile = {
             let i = self.st.borrow();
-            i.settings.startup_profile.as_ref().and_then(|n| i.store.data.get(n).map(|p| (n.clone(), p.clone())))
+            i.settings
+                .startup_profile
+                .as_ref()
+                .and_then(|n| i.store.data.get(n).map(|p| (n.clone(), p.clone())))
         };
         let Some((name, prof)) = profile else {
             applog::log("perfil de inicio: ninguno configurado");
@@ -1176,7 +1404,10 @@ impl App {
             }
             return;
         };
-        applog::log(&format!("perfil de inicio «{name}»: intento {}", attempt + 1));
+        applog::log(&format!(
+            "perfil de inicio «{name}»: intento {}",
+            attempt + 1
+        ));
         self.set_state(&prof);
         self.remember_profile(&prof);
         let errs = {
@@ -1190,21 +1421,31 @@ impl App {
             let Inner { be, led, .. } = &mut *i;
             apply_profile_to_backend(be.as_mut(), &prof, led_mut(led))
         };
-        if !errs.is_empty() && attempt < 3 && !manual {
-            applog::log(&format!("perfil de inicio con errores, se reintenta en 8 s: {}", errs.join(" | ")));
+        let retry = STARTUP_RETRY_DELAYS.get(attempt as usize).copied();
+        if !errs.is_empty() && !manual && retry.is_some() {
+            let wait = retry.unwrap_or_default();
+            applog::log(&format!(
+                "perfil de inicio con errores, se reintenta en {} s: {}",
+                wait.as_secs(),
+                errs.join(" | ")
+            ));
             let weak = Rc::downgrade(self);
-            self.startup_timer.start(TimerMode::SingleShot, Duration::from_secs(8), move || {
-                if let Some(a) = weak.upgrade() {
-                    a.run_startup(attempt + 1, false);
-                }
-            });
+            self.startup_timer
+                .start(TimerMode::SingleShot, wait, move || {
+                    if let Some(a) = weak.upgrade() {
+                        a.run_startup(attempt + 1, false);
+                    }
+                });
             return;
         }
         if errs.is_empty() {
             applog::log(&format!("perfil de inicio «{name}» aplicado"));
             self.toast(&format!("Perfil «{name}» aplicado."), "ok");
         } else {
-            applog::log(&format!("perfil de inicio aplicado con errores: {}", errs.join(" | ")));
+            applog::log(&format!(
+                "perfil de inicio aplicado con errores: {}",
+                errs.join(" | ")
+            ));
             self.toast(&format!("Perfil aplicado con errores: {}", errs[0]), "warn");
         }
     }
@@ -1293,13 +1534,13 @@ impl App {
     // Telemetría
     // =========================================================================================
     fn poll(&self) {
-        let hidden = {
+        let (in_tray, tick) = {
             let mut i = self.st.borrow_mut();
             i.tick = i.tick.wrapping_add(1);
-            i.in_tray
+            (i.in_tray, i.tick)
         };
         // En la bandeja: bajo consumo, una lectura cada 5 s.
-        if hidden && self.st.borrow().tick % 5 != 0 {
+        if in_tray && tick % 5 != 0 {
             return;
         }
         let (t, default_w) = {
@@ -1327,17 +1568,22 @@ impl App {
             (t, default_w)
         };
 
-        if !hidden {
+        // Minimizada (sin bandeja) no hace falta redibujar la interfaz cada segundo; la curva de
+        // ventiladores y el historial siguen actualizándose.
+        let ui = self.ui();
+        let hidden_ui = in_tray || !ui.window().is_visible() || ui.window().is_minimized();
+        if !hidden_ui {
             self.show_telemetry(&t, default_w);
         }
 
-        // La curva sigue activa aunque la ventana esté en la bandeja.
-        let (curve_mode, fan_supported) = {
-            let ui = self.ui();
-            (Self::state(&ui).get_fan_mode() == 2, self.st.borrow().fan_supported)
-        };
-        if curve_mode && fan_supported {
-            let target = if t.temp >= SAFETY_TEMP { 100 } else { interpolate(&self.get_curve(), t.temp) };
+        // La curva sigue activa aunque la ventana esté oculta o minimizada.
+        let curve_mode = Self::state(&ui).get_fan_mode() == 2;
+        if curve_mode && self.st.borrow().fan_supported {
+            let target = if t.temp >= SAFETY_TEMP {
+                100
+            } else {
+                interpolate(&self.get_curve(), t.temp)
+            };
             let last = self.st.borrow().last_fan;
             if last.is_none_or(|l| (target - l).abs() >= 3) || target == 100 {
                 let r = self.st.borrow_mut().be.set_fan(target);
@@ -1347,7 +1593,7 @@ impl App {
                 }
             }
         }
-        if !hidden && Self::state(&self.ui()).get_page() == 2 {
+        if !hidden_ui && Self::state(&ui).get_page() == 2 {
             self.refresh_curve(Some(t.temp));
         }
     }
@@ -1370,7 +1616,11 @@ impl App {
         s.set_bar_util(t.util_gpu as f32 / 100.0);
         s.set_bar_vram((t.vram_used_mb as f64 / t.vram_total_mb.max(1) as f64) as f32);
         s.set_throttled(!t.throttle.is_empty());
-        s.set_throttle(ss(if t.throttle.is_empty() { "Sin limitaciones" } else { t.throttle.as_str() }));
+        s.set_throttle(ss(if t.throttle.is_empty() {
+            "Sin limitaciones"
+        } else {
+            t.throttle.as_str()
+        }));
 
         if s.get_page() == 0 {
             let i = self.st.borrow();
@@ -1418,7 +1668,12 @@ pub fn chart_paths(hist: &[VecDeque<f64>; 3]) -> ChartPaths {
             if (last - i) % 2 != 0 {
                 continue; // la última muestra siempre se dibuja
             }
-            out += &format!("{}{:.1} {:.1} ", if first { "M" } else { "L" }, l + i as f64 * step, y(*v));
+            out += &format!(
+                "{}{:.1} {:.1} ",
+                if first { "M" } else { "L" },
+                l + i as f64 * step,
+                y(*v)
+            );
             first = false;
         }
         out
@@ -1428,9 +1683,17 @@ pub fn chart_paths(hist: &[VecDeque<f64>; 3]) -> ChartPaths {
         String::new()
     } else {
         let n = hist[0].len().min(HISTORY);
-        format!("{}L{:.1} {b:.1} L{l:.1} {b:.1} Z", lines[0], l + (n - 1) as f64 * step)
+        format!(
+            "{}L{:.1} {b:.1} L{l:.1} {b:.1} Z",
+            lines[0],
+            l + (n - 1) as f64 * step
+        )
     };
-    ChartPaths { grid, lines, temp_fill }
+    ChartPaths {
+        grid,
+        lines,
+        temp_fill,
+    }
 }
 
 /// Ventana mínima para errores fatales en modo gráfico.

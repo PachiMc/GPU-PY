@@ -1,12 +1,12 @@
-//! Al suspender/hibernar el driver restablece overclock, ventiladores y LED. GPU PY debe volver a aplicar lo
+//! Al suspender/hibernar el driver restablece overclock, ventiladores y LED. GPU debe volver a aplicar lo
 //! último que se aplicó, con reintentos si el driver aún no está listo, y respetar el ajuste que lo desactiva.
 
-use gpu_py::app::{App, State};
-use gpu_py::backend::{DemoBackend, GpuBackend, Limits};
-use gpu_py::error::{HwError, HwResult};
-use gpu_py::nvapi::fake::FakeNvapi;
-use gpu_py::nvapi::illum::{IllumApi, IllumLed, IllumParams};
-use gpu_py::nvapi::raw::GpuHandle;
+use gpu::app::{App, State};
+use gpu::backend::{DemoBackend, GpuBackend, Limits};
+use gpu::error::{HwError, HwResult};
+use gpu::nvapi::fake::FakeNvapi;
+use gpu::nvapi::illum::{IllumApi, IllumLed, IllumParams};
+use gpu::nvapi::raw::GpuHandle;
 use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
@@ -34,7 +34,7 @@ impl GpuBackend for Gpu {
     fn limits(&self) -> &Limits { &self.limits }
     fn oc_source(&self) -> Option<&str> { Some("demo") }
     fn oc_error(&self) -> Option<&str> { None }
-    fn read(&mut self) -> gpu_py::backend::Telemetry { self.inner.borrow_mut().read() }
+    fn read(&mut self) -> gpu::backend::Telemetry { self.inner.borrow_mut().read() }
     fn core_offset(&mut self) -> i32 { self.inner.borrow_mut().core_offset() }
     fn mem_offset(&mut self) -> i32 { self.inner.borrow_mut().mem_offset() }
     fn set_power_limit(&mut self, w: f64) -> HwResult<()> { self.inner.borrow_mut().set_power_limit(w) }
@@ -79,12 +79,12 @@ fn settle(ms: u64) {
 
 #[test]
 fn settings_are_reapplied_after_resume() {
-    let dir = std::env::temp_dir().join(format!("gpupy_resume_test_{}", std::process::id()));
-    let app_dir = dir.join("_base").join("GPU PY");
+    let dir = std::env::temp_dir().join(format!("gpu_resume_test_{}", std::process::id()));
+    let app_dir = dir.join("_base").join("GPU");
     std::fs::create_dir_all(&app_dir).unwrap();
     std::fs::write(app_dir.join("settings.json"), r#"{"start_minimized": false, "tray_enabled": false}"#).unwrap();
     // SAFETY: único test de este binario, un solo hilo, antes de crear nada.
-    unsafe { std::env::set_var("GPU_PY_DATA_DIR", &dir) };
+    unsafe { std::env::set_var("GPU_DATA_DIR", &dir) };
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(P(win.clone()))).unwrap();
 

@@ -23,13 +23,13 @@ jobs:
         run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:
-          name: GPU-PY-windows
-          path: target/release/gpu-py.exe
+          name: GPU-windows
+          path: target/release/gpu.exe
       - name: Publicar en la release (solo con tags v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/gpu-py.exe
+          files: target/release/gpu.exe
 
   linux-tests:
     # Las pruebas de formato binario (NVAPI/I2C) y la comparación con el código Python original no necesitan Windows.

@@ -62,8 +62,19 @@ export global State {
     in-out property <string> cp4;
     in-out property <string> cp5;
     in property <string> curve-grid;
+    in property <string> curve-fill;
     in property <string> curve-line;
-    in property <string> curve-points;
+    // Puntos de la curva en coordenadas del lienzo (x: 0–440, y: 0–250); -1 = no hay punto.
+    in property <float> dot1-x: -1;
+    in property <float> dot1-y;
+    in property <float> dot2-x: -1;
+    in property <float> dot2-y;
+    in property <float> dot3-x: -1;
+    in property <float> dot3-y;
+    in property <float> dot4-x: -1;
+    in property <float> dot4-y;
+    in property <float> dot5-x: -1;
+    in property <float> dot5-y;
     in property <float> safety-x;
     in property <float> marker-x: -1;
     in property <float> marker-y;

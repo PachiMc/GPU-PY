@@ -4,9 +4,9 @@
 //! ventana debe mostrarse minimizada; en Windows la bandeja sí se crea y la ventana se oculta con su icono.
 //! En ambos casos la app queda accesible: minimizada o en la bandeja del sistema.
 
-use gpu_py::app::App;
-use gpu_py::backend::DemoBackend;
-use gpu_py::core::make_led;
+use gpu::app::App;
+use gpu::backend::DemoBackend;
+use gpu::core::make_led;
 use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
@@ -21,13 +21,13 @@ impl Platform for P {
 
 #[test]
 fn startup_without_tray_never_leaves_the_app_invisible() {
-    let dir = std::env::temp_dir().join(format!("gpupy_startup_test_{}", std::process::id()));
-    let app_dir = dir.join("_base").join("GPU PY");
+    let dir = std::env::temp_dir().join(format!("gpu_startup_test_{}", std::process::id()));
+    let app_dir = dir.join("_base").join("GPU");
     std::fs::create_dir_all(&app_dir).unwrap();
     // Valores por defecto de la aplicación: iniciar minimizado + bandeja
     std::fs::write(app_dir.join("settings.json"), r#"{"start_minimized": true, "tray_enabled": true}"#).unwrap();
     // SAFETY: un solo hilo de prueba en este binario, antes de crear nada.
-    unsafe { std::env::set_var("GPU_PY_DATA_DIR", &dir) };
+    unsafe { std::env::set_var("GPU_DATA_DIR", &dir) };
 
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(P(win.clone()))).unwrap();

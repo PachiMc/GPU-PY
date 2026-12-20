@@ -1,9 +1,9 @@
 //! Mide el coste de redimensionar la ventana en cada página y captura el aviso a varios tamaños.
-//!   GPUPY_SCREENSHOT=1 cargo run --release --example perf -- ./capturas
+//!   GPU_SCREENSHOT=1 cargo run --release --example perf -- ./capturas
 
-use gpu_py::app::{App, State};
-use gpu_py::backend::DemoBackend;
-use gpu_py::core::make_led;
+use gpu::app::{App, State};
+use gpu::backend::DemoBackend;
+use gpu::core::make_led;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize};
@@ -33,10 +33,10 @@ fn save(buf: &[slint::Rgb8Pixel], w: u32, h: u32, path: &std::path::Path) {
 fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "capturas".into()));
     std::fs::create_dir_all(&out).unwrap();
-    let data = std::env::temp_dir().join("gpupy_perf");
-    std::fs::create_dir_all(data.join("_base").join("GPU PY")).unwrap();
+    let data = std::env::temp_dir().join("gpu_perf");
+    std::fs::create_dir_all(data.join("_base").join("GPU")).unwrap();
     // SAFETY: un solo hilo, antes de crear nada.
-    unsafe { std::env::set_var("GPU_PY_DATA_DIR", &data) };
+    unsafe { std::env::set_var("GPU_DATA_DIR", &data) };
 
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(P(win.clone()))).unwrap();

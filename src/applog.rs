@@ -1,4 +1,4 @@
-//! Registro de arranque y de fallos en `%APPDATA%\GPU PY\startup.log`.
+//! Registro de arranque y de fallos en `%APPDATA%\GPU\startup.log`.
 //!
 //! El .exe de release no tiene consola y se compila con `panic = "abort"`: sin esto, un fallo al arrancar con
 //! Windows desaparece sin dejar rastro. El hook de pánico escribe el motivo antes de abortar.
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn appends_lines_and_trims_big_files() {
-        let p = std::env::temp_dir().join(format!("gpupy_log_{}.log", std::process::id()));
+        let p = std::env::temp_dir().join(format!("gpu_log_{}.log", std::process::id()));
         let _ = std::fs::remove_file(&p);
         log_to(&p, "hola");
         log_to(&p, "mundo ñ");
